@@ -15,7 +15,7 @@ Copy `.env.example` to `.env` (never commit `.env` to Git) or configure these se
 | `NEXT_PUBLIC_SUPABASE_URL` | Public Browser + Server | Your Supabase Project URL (`https://<ref>.supabase.co`) |
 | `NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY` | Public Browser + Server | Your Supabase Publishable (`sb_publishable_...`) key |
 | `SUPABASE_SECRET_KEY` | **Server-Only** | Privileged Supabase Secret (`sb_secret_...`) key for server JWT verification & signed Storage URLs |
-| `DATABASE_URL` | **Server-Only** | PostgreSQL connection string (`postgresql://postgres:[YOUR-DATABASE-PASSWORD]@db.<ref>.supabase.co:5432/postgres`) |
+| `DATABASE_URL` | **Server-Only** | PostgreSQL connection string (`postgresql://postgres.pmjyhbyuswuikuolumgs:[YOUR-DATABASE-PASSWORD]@aws-1-ap-northeast-1.pooler.supabase.com:6543/postgres`) |
 | `GEMINI_API_KEY` | **Server-Only** | Google Gemini API key for conversational voice, transcription, TTS, and marketing copy |
 | `APP_URL` / `NEXT_PUBLIC_APP_URL` / `NEXT_PUBLIC_SITE_URL` | Public | Production app URL (`https://voice-first-bussiness-assistant.vercel.app`; `http://localhost:3000` in local `.env` only) |
 | `MAPBOX_ACCESS_TOKEN` | **Server-Only** (Optional) | Optional maps integration token |
@@ -36,7 +36,7 @@ Version-controlled SQL migrations live in `src/db/migrations/`:
 
 1. Set `DATABASE_URL` in your environment with your actual Supabase database password:
    ```bash
-   export DATABASE_URL="postgresql://postgres:YOUR_ACTUAL_PASSWORD@db.pmjyhbyuswuikuolumgs.supabase.co:5432/postgres"
+   export DATABASE_URL="postgresql://postgres.pmjyhbyuswuikuolumgs:YOUR_ACTUAL_PASSWORD@aws-1-ap-northeast-1.pooler.supabase.com:6543/postgres"
    ```
 2. Apply all migrations in order using Drizzle:
    ```bash
@@ -109,6 +109,6 @@ npm run start
    - `NEXT_PUBLIC_SUPABASE_URL` = `https://pmjyhbyuswuikuolumgs.supabase.co`
    - `NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY` = `sb_publishable_...`
    - `SUPABASE_SECRET_KEY` = `sb_secret_...` *(Server-only)*
-   - `DATABASE_URL` = `postgresql://postgres:[YOUR-DATABASE-PASSWORD]@db.pmjyhbyuswuikuolumgs.supabase.co:5432/postgres` *(Server-only)*
+   - `DATABASE_URL` = `postgresql://postgres.pmjyhbyuswuikuolumgs:[YOUR-DATABASE-PASSWORD]@aws-1-ap-northeast-1.pooler.supabase.com:6543/postgres` *(Server-only)*
    - `GEMINI_API_KEY` = `...` *(Server-only)*
 4. **Deploy**: Run `npm run db:migrate` once against your Supabase PostgreSQL instance, and deploy on Vercel (`vercel.json` handles client-side route rewrites including `/auth/callback` and `/reset-password`).
