@@ -1,0 +1,1045 @@
+# VOICEFIRST — COMPLETE FULL-STACK SAAS APPLICATION
+
+Act as a senior product designer, UI/UX architect, full-stack engineer, AI engineer, database architect and application security engineer.
+
+Build a complete, responsive, interactive SaaS platform named **VoiceFirst – AI-Powered Micro-Commerce Intelligence**.
+
+This is not a landing-page-only project or a static UI prototype. Build a working end-to-end application with frontend, backend, database architecture, authentication, AI voice assistant, business logic, analytics, file storage and deployment configuration.
+
+The product should look like a premium Indian technology startup with a distinctive **Traditional White Brutalist design system**.
+
+Do not stop after generating the dashboard. Implement the complete application workflow, connect the features, test the main interactions and provide clear setup and deployment instructions.
+
+---
+
+# 1. PRODUCT VISION
+
+**Brand:** VoiceFirst
+
+**Tagline:** Speak Once. Build Your Business.
+
+**Product:** AI-powered business intelligence platform for small businesses and local entrepreneurs.
+
+**Problem:**
+
+Many Indian small business owners, street vendors, artisans, home-based entrepreneurs, food producers and local manufacturers manage their products, raw materials, supplier information, costs and marketing manually.
+
+They often communicate their knowledge verbally and may not have the digital skills or time to maintain structured business records.
+
+This makes it difficult to calculate actual production costs, understand profit margins, respond to supplier price changes, create product catalogues and promote their products online.
+
+**Solution:**
+
+VoiceFirst allows business owners to speak naturally in their preferred language. Its AI assistant converts their speech into structured business information, calculates costs, suggests selling prices, generates marketing content and builds digital product catalogues.
+
+**Primary target users:**
+- Street vendors.
+- Small shop owners.
+- Artisans and craft makers.
+- Home-based entrepreneurs.
+- Rural business owners.
+- Food producers.
+- Small manufacturers.
+- Local suppliers and independent sellers.
+
+**Initial market:** India, with Tamil Nadu as the first regional focus.
+
+---
+
+# 2. DESIGN SYSTEM — TRADITIONAL WHITE BRUTALISM
+
+The design quality is a major priority.
+
+Create a unique design language combining traditional Indian craftsmanship with modern White Brutalism.
+
+Do not use generic SaaS templates, conventional gradient dashboards or overly colourful startup designs.
+
+### Visual identity
+
+**Primary backgrounds:**
+- Pure white: #FFFFFF
+- Warm ivory: #F8F7F2
+- Light stone: #EEECE5
+
+**Typography:**
+- Bold, expressive headings.
+- Professional sans-serif typography.
+- Strong black text.
+- Clear hierarchy between headings, descriptions and data.
+- Use a high-quality font pairing such as Manrope and DM Sans, or an equivalent.
+
+**Accent colours:**
+- Deep indigo: #252A52
+- Terracotta: #B65C3B
+- Natural green: #536B4E
+- Charcoal black: #171717
+
+**Brutalist components:**
+- Strong 2px black borders.
+- Square or slightly rounded corners.
+- Hard offset shadows.
+- Geometric grids.
+- Bold section separators.
+- Large typography.
+- Oversized buttons.
+- Clear, high-contrast interactive states.
+- Minimal decorative elements.
+
+### Traditional Indian design influence
+
+Use subtle visual elements inspired by:
+- Kolam and rangoli geometry.
+- Indian textile patterns.
+- Handcrafted materials.
+- Traditional product labels.
+- Local artisan packaging.
+- Regional craft illustrations.
+
+Use these elements sparingly in backgrounds, empty states, section dividers and selected illustrations.
+
+Do not make the application look like a festival poster or an old-fashioned government portal.
+
+### User experience principles
+
+- Mobile-first.
+- Easy for people with limited digital experience.
+- Large touch targets.
+- Clear labels and instructions.
+- Minimal navigation complexity.
+- Excellent readability.
+- Accessible colour contrast.
+- Consistent components.
+- Responsive desktop, tablet and mobile layouts.
+- Smooth but restrained animations.
+- Skeleton loading states.
+- Empty states and error states.
+- Clear success and confirmation feedback.
+
+The result should feel premium, distinctive, trustworthy and practical.
+
+---
+
+# 3. TECHNICAL ARCHITECTURE
+
+Use a modular, maintainable architecture suitable for deployment on Vercel.
+
+### Frontend
+
+- Next.js with App Router.
+- React.
+- TypeScript with strict mode.
+- Tailwind CSS.
+- shadcn/ui.
+- Lucide icons.
+- React Hook Form.
+- Zod validation.
+- TanStack Query for server-state management.
+
+### Backend
+
+- Next.js server-side Route Handlers and server actions where appropriate.
+- Node.js runtime for database and AI integrations.
+- Modular service and repository layers.
+- REST API endpoints for business operations.
+- Server-side validation and authorization.
+
+### Database
+
+Use PostgreSQL hosted on Supabase.
+
+Use **Drizzle ORM** for:
+- Schema definitions.
+- Database queries.
+- Relationships.
+- Type-safe operations.
+- Database migrations.
+
+Do not put business logic inside UI components.
+
+### Authentication
+
+Use Supabase Auth.
+
+Support:
+- Email and password.
+- Google sign-in.
+- Password reset.
+- Email verification.
+- Secure sessions.
+- Sign-out.
+- Protected application routes.
+
+Structure the application for future phone OTP authentication.
+
+### AI integration
+
+Use Google's Gemini API through server-side integrations.
+
+Implement a modular AI service layer so speech recognition, conversation, content generation and pricing analysis can be maintained independently.
+
+### Voice
+
+Use:
+- Gemini Live API or an appropriate Gemini audio-capable model for conversational voice.
+- Browser microphone APIs for audio capture.
+- Streaming speech recognition where supported.
+- Text-to-speech for spoken responses.
+- A text-input fallback.
+
+### Charts
+
+Use Recharts for interactive business analytics.
+
+### Maps
+
+Use Mapbox or Google Maps through a configurable provider integration.
+
+Display business locations and supplier locations only when the user chooses to provide them.
+
+### File storage
+
+Use Supabase Storage for:
+- Product photographs.
+- Business logos.
+- Catalogue images.
+- Generated documents.
+- Other user-uploaded assets.
+
+### Background jobs
+
+Use a modular background-job service. Add Redis with BullMQ only where the selected hosting environment supports the required persistent worker process. Do not pretend serverless request handlers are persistent workers.
+
+### Monitoring
+
+Use Sentry for application error monitoring and structured server-side logs.
+
+### Testing
+
+- Vitest.
+- React Testing Library.
+- Playwright.
+- API and authorization tests.
+
+Keep all integrations replaceable and avoid unnecessary vendor lock-in.
+
+---
+
+# 4. APPLICATION STRUCTURE
+
+Create the following routes and pages.
+
+## Public website
+
+1. `/` – Premium landing page.
+2. `/features` – Product features.
+3. `/how-it-works` – Complete workflow explanation.
+4. `/pricing` – Pricing plans.
+5. `/about` – About VoiceFirst.
+6. `/login` – Sign-in.
+7. `/register` – Account creation.
+8. `/forgot-password` – Password recovery.
+
+## Authenticated application
+
+1. `/dashboard` – Business overview.
+2. `/assistant` – VoiceFirst AI assistant.
+3. `/business` – Business profile.
+4. `/products` – Product management.
+5. `/products/new` – Add product.
+6. `/inventory` – Materials and inventory.
+7. `/suppliers` – Supplier management.
+8. `/cost-analysis` – Cost and profit intelligence.
+9. `/pricing` – Product pricing recommendations.
+10. `/marketing` – AI marketing studio.
+11. `/catalogue` – Digital product catalogue.
+12. `/analytics` – Business analytics.
+13. `/locations` – Business and supplier map.
+14. `/settings` – Profile, language, security and preferences.
+
+Use a professional application sidebar on desktop and a mobile-friendly navigation system on smaller screens.
+
+---
+
+# 5. DASHBOARD
+
+Create a detailed business dashboard with:
+
+### Summary cards
+
+- Total products.
+- Total monthly revenue.
+- Estimated monthly profit.
+- Total production cost.
+- Average profit margin.
+- Low-stock materials.
+
+### Charts
+
+Use Recharts to implement:
+
+1. Revenue over time – line chart.
+2. Expenses versus revenue – grouped bar chart.
+3. Profit margin by product – horizontal bar chart.
+4. Monthly business performance – area chart.
+5. Product category distribution – donut chart.
+6. Raw material cost changes – comparison chart.
+
+### Dashboard sections
+
+- Recent business activity.
+- Latest AI recommendations.
+- Supplier price updates.
+- Top-performing products.
+- Products requiring price review.
+- Recent catalogue activity.
+- Quick actions.
+
+All charts must be connected to database-backed data or clearly labelled demonstration data.
+
+Include date filters such as 7 days, 30 days, 90 days and custom range.
+
+---
+
+# 6. VOICEFIRST AI ASSISTANT — CORE FEATURE
+
+This must be the strongest feature of the application.
+
+Build a conversational, voice-first AI assistant that behaves like an intelligent business helper, not a basic chatbot.
+
+### Assistant personality
+
+The assistant should be:
+- Friendly.
+- Patient.
+- Professional.
+- Clear.
+- Practical.
+- Supportive of first-time digital users.
+
+It should communicate naturally instead of sounding like a technical support bot.
+
+### Supported languages
+
+- Tamil.
+- English.
+- Hindi.
+- Telugu.
+- Malayalam.
+- Kannada.
+
+Support mixed-language conversations such as Tamil-English and Hindi-English.
+
+Allow the user to select a preferred language and change it during a conversation.
+
+### Voice interface
+
+Create a visually impressive voice assistant screen.
+
+Include:
+- Large central microphone control.
+- Animated audio waveform.
+- Listening indicator.
+- Speaking indicator.
+- Processing indicator.
+- Live transcription.
+- Conversation history.
+- Pause and resume.
+- Stop speaking.
+- Interrupt assistant.
+- Replay response.
+- Keyboard input.
+- Language selector.
+- Microphone permission handling.
+
+The interface should clearly distinguish these states:
+
+1. Ready.
+2. Listening.
+3. Processing.
+4. Responding.
+5. Waiting for confirmation.
+6. Error.
+
+Use a subtle animated waveform or audio visualizer. Avoid excessive animation.
+
+### Conversational workflow
+
+The assistant must ask one useful question at a time.
+
+**Step 1 – Understand the business**
+
+Ask:
+- What type of business do you operate?
+- What products do you sell?
+- Where is your business located?
+- Who are your customers?
+
+**Step 2 – Understand the product**
+
+Ask about:
+- Product name.
+- Materials used.
+- Source of materials.
+- Manufacturing process.
+- Craftsmanship.
+- Product quality.
+- Production time.
+- Product uniqueness.
+- Measurements and quantities.
+
+**Step 3 – Understand the cost**
+
+Ask about:
+- Raw material costs.
+- Labour costs.
+- Packaging costs.
+- Transportation.
+- Electricity and other expenses.
+- Total production quantity.
+
+**Step 4 – Generate business intelligence**
+
+Automatically create:
+- Structured product information.
+- Cost breakdown.
+- Estimated unit production cost.
+- Suggested selling price.
+- Expected profit.
+- Profit margin.
+- Product description.
+- Marketing content.
+
+**Step 5 – Confirm and save**
+
+Show the extracted information in an editable review screen.
+
+Ask the user to confirm before permanently saving important information.
+
+### Voice intelligence and error handling
+
+Implement:
+
+- Noise-aware transcription handling.
+- Regional accent tolerance.
+- Code-switching.
+- Context-aware clarification.
+- Partial transcription display.
+- Repetition requests when audio is unclear.
+- Numeric confirmation for prices and quantities.
+- Transcript editing.
+- Network interruption recovery.
+- Microphone permission errors.
+- Manual text-entry fallback.
+
+Never silently assume an unclear financial amount.
+
+For example:
+
+User: "இந்த பொருளுக்கு 250 ரூபாய் செலவாகுது."
+
+Assistant should understand the product cost as ₹250, display the interpreted amount and request confirmation if necessary.
+
+### Real-time voice conversation
+
+Where supported by the selected Gemini model, implement streaming conversational audio with natural turn-taking.
+
+The user should be able to interrupt the assistant naturally.
+
+Do not force the user to press the microphone button for every sentence if a continuous conversation mode is supported.
+
+Provide push-to-talk as a reliable alternative.
+
+If real-time audio is unavailable because of API limitations or missing credentials, use a clearly labelled fallback using speech-to-text, text-based AI processing and text-to-speech.
+
+Do not simulate real-time voice functionality with fake animations.
+
+---
+
+# 7. PRODUCT MANAGEMENT
+
+Implement complete CRUD functionality.
+
+Users must be able to:
+
+- Create products.
+- Edit products.
+- Delete products.
+- Upload multiple images.
+- Add product categories.
+- Add material details.
+- Record production information.
+- Set selling prices.
+- Track stock.
+- View product profitability.
+- Search and filter products.
+
+Product information should include:
+
+- Product name.
+- Product description.
+- Category.
+- Materials.
+- Production method.
+- Product photographs.
+- Unit cost.
+- Selling price.
+- Stock quantity.
+- Supplier.
+- Estimated production time.
+- Product status.
+
+Allow the AI assistant to create a draft product from a conversation, but require user confirmation before saving.
+
+---
+
+# 8. COST AND PRICING INTELLIGENCE
+
+Create a proper pricing calculation engine.
+
+### Cost calculation
+
+Total production cost:
+
+Raw material + Labour + Packaging + Transportation + Other expenses.
+
+Unit production cost:
+
+Total production cost ÷ Number of units produced.
+
+### Pricing options
+
+Provide two different pricing methods.
+
+**Markup-based pricing:**
+
+Selling price = Unit cost × (1 + Markup percentage).
+
+**Target-margin pricing:**
+
+Selling price = Unit cost ÷ (1 - Target profit margin).
+
+Display:
+- Unit production cost.
+- Suggested selling price.
+- Expected profit per unit.
+- Profit margin.
+- Markup percentage.
+- Total batch cost.
+
+### Supplier price updates
+
+When a material price changes:
+
+1. Record the old cost.
+2. Record the new cost.
+3. Calculate the percentage difference.
+4. Identify affected products.
+5. Recalculate production costs.
+6. Generate updated pricing suggestions.
+7. Show the impact on profit.
+
+Never change the actual selling price without explicit user approval.
+
+Use decimal-safe monetary calculations and store currency as INR.
+
+---
+
+# 9. SUPPLIER AND INVENTORY MANAGEMENT
+
+Create complete supplier management.
+
+Supplier fields:
+- Supplier name.
+- Contact information.
+- Location.
+- Materials supplied.
+- Previous prices.
+- Current prices.
+- Last updated date.
+- Notes.
+
+Inventory fields:
+- Material name.
+- Unit.
+- Quantity available.
+- Minimum stock level.
+- Purchase price.
+- Supplier.
+- Last updated date.
+
+Include:
+- Low-stock alerts.
+- Supplier cost history.
+- Material price comparisons.
+- Inventory activity history.
+
+---
+
+# 10. AI MARKETING STUDIO
+
+Build a separate marketing workspace.
+
+Generate:
+- Product descriptions.
+- Short advertisements.
+- WhatsApp promotional messages.
+- Instagram captions.
+- Social media posts.
+- Product highlights.
+- Unique selling points.
+- Multilingual descriptions.
+
+Allow users to choose language, tone, length and marketing channel.
+
+Allow users to edit, copy and save generated content.
+
+The AI must only use confirmed product facts. Do not invent certifications, quality claims, origin claims or product benefits.
+
+---
+
+# 11. DIGITAL PRODUCT CATALOGUE
+
+Build a professional catalogue generator.
+
+Include:
+- Business logo.
+- Business name.
+- Contact information.
+- Product photographs.
+- Product descriptions.
+- Product prices.
+- Product categories.
+- QR code.
+- Shareable catalogue link.
+- PDF export.
+
+Provide multiple catalogue styles while maintaining the White Brutalist design identity.
+
+Allow users to select which products are published.
+
+---
+
+# 12. MAP AND LOCATION INTELLIGENCE
+
+Integrate Mapbox or Google Maps.
+
+Features:
+- Display the business location.
+- Add supplier locations.
+- View suppliers on an interactive map.
+- Show business address and contact information.
+- Search and filter suppliers.
+- Provide directions using the map provider.
+
+Ask permission before collecting or displaying location data.
+
+Never expose a user's private address publicly without their consent.
+
+If the maps API key is unavailable, provide a clear fallback rather than a broken map.
+
+---
+
+# 13. FILE STORAGE
+
+Use Supabase Storage with private buckets by default.
+
+Implement:
+- Product image upload.
+- Image preview.
+- Image replacement.
+- Image deletion.
+- Catalogue assets.
+- PDF storage.
+- File size limits.
+- File type validation.
+- Secure access policies.
+
+Use signed URLs or authenticated access for private files.
+
+Do not expose private storage objects through public URLs.
+
+---
+
+# 14. DATABASE DESIGN
+
+Use PostgreSQL and Drizzle ORM.
+
+Create normalized tables with appropriate foreign keys, indexes, timestamps and constraints.
+
+Required entities:
+
+1. profiles
+2. businesses
+3. business_members
+4. products
+5. product_images
+6. product_materials
+7. suppliers
+8. supplier_materials
+9. material_prices
+10. inventory
+11. cost_records
+12. pricing_recommendations
+13. sales_records
+14. conversations
+15. conversation_messages
+16. voice_transcripts
+17. marketing_contents
+18. catalogues
+19. catalogue_products
+20. notifications
+21. audit_logs
+
+Every business-owned record must be associated with the correct business and authenticated user permissions.
+
+Create database migrations and seed scripts.
+
+Include demonstration data for a Tamil Nadu small business so the dashboard is populated during the prototype demonstration.
+
+Never use hardcoded demonstration data as if it were real production data.
+
+---
+
+# 15. AUTHENTICATION AND AUTHORIZATION
+
+Implement:
+
+- Registration.
+- Login.
+- Google sign-in.
+- Email verification.
+- Password recovery.
+- Session handling.
+- Protected routes.
+- User profile.
+- Business onboarding.
+
+Roles:
+
+**Owner:** Full control of the business.
+
+**Manager:** Manage products, suppliers, inventory and analytics.
+
+**Staff:** Limited operational access.
+
+**Administrator:** Platform-level administration with restricted, audited access.
+
+Enforce authorization on the server, not just by hiding frontend buttons.
+
+Use PostgreSQL Row-Level Security where supported by the selected database architecture.
+
+---
+
+# 16. SECURITY REQUIREMENTS
+
+Security must be implemented throughout the application.
+
+Include:
+
+- HTTPS/TLS.
+- Secure authentication.
+- Secure session and cookie handling.
+- Server-side authorization.
+- Database Row-Level Security.
+- Strict input validation using Zod.
+- Protection against SQL injection.
+- XSS protection.
+- CSRF protections where applicable.
+- API rate limiting.
+- Secure file uploads.
+- MIME type and file size validation.
+- Environment-based secrets management.
+- Audit logs.
+- Database backups.
+- Error monitoring.
+- Dependency vulnerability checks.
+- Least-privilege permissions.
+
+Keep all Gemini, Supabase service-role, database and maps secrets on the server.
+
+Never expose secret keys in frontend bundles, public configuration or GitHub.
+
+Do not log passwords, access tokens, private voice recordings or sensitive user data.
+
+Ask for explicit consent before processing voice recordings. Provide a way to delete stored voice data and transcripts.
+
+Design privacy controls with applicable Indian data protection requirements in mind.
+
+---
+
+# 17. BUSINESS ANALYTICS
+
+Create a dedicated analytics page.
+
+Show:
+- Revenue trends.
+- Estimated profit trends.
+- Expenses.
+- Product profitability.
+- Sales performance.
+- Material cost changes.
+- Inventory consumption.
+- Marketing content usage.
+- Catalogue engagement where tracking is available.
+
+Allow date filtering and export of relevant business reports.
+
+Label estimated profit separately from actual recorded sales and expenses.
+
+Never invent actual revenue or sales data.
+
+---
+
+# 18. ONBOARDING EXPERIENCE
+
+Create a guided onboarding journey.
+
+Screen 1: Welcome to VoiceFirst.
+
+Screen 2: Select preferred language.
+
+Screen 3: Enter business name and type.
+
+Screen 4: Add business location, optionally.
+
+Screen 5: Select business category.
+
+Screen 6: Meet the AI voice assistant.
+
+Screen 7: Create the first product through conversation.
+
+Screen 8: Review product information and confirm.
+
+Screen 9: View the generated business dashboard.
+
+Make onboarding simple, friendly and accessible.
+
+Allow users to skip optional steps and continue later.
+
+---
+
+# 19. DEMONSTRATION DATA
+
+Create realistic sample data for an Indian artisan or small manufacturing business.
+
+Example business:
+- Business name: Madurai Handcraft Works.
+- Location: Madurai, Tamil Nadu.
+- Category: Handmade products.
+
+Include realistic sample:
+- Products.
+- Materials.
+- Suppliers.
+- Material costs.
+- Inventory.
+- Cost calculations.
+- Pricing recommendations.
+- Marketing descriptions.
+- Analytics records.
+
+Mark the data clearly as sample data.
+
+The application must also support an empty state for newly registered users.
+
+---
+
+# 20. USER EXPERIENCE DETAILS
+
+Every major feature must have functional interactions.
+
+Implement:
+- Search.
+- Sorting.
+- Filters.
+- Pagination where needed.
+- Forms.
+- Validation.
+- Confirmation dialogs.
+- Toast notifications.
+- Loading states.
+- Empty states.
+- Error handling.
+- Responsive tables.
+- Accessible modals.
+- Keyboard navigation.
+- Mobile-friendly forms.
+
+Do not create buttons that do nothing.
+
+Do not use fake charts, fake authentication or fake save actions while presenting them as connected features.
+
+If a service is not configured, display an honest setup message and provide a working demonstration fallback.
+
+---
+
+# 21. PROJECT STRUCTURE
+
+Organize the project into maintainable modules.
+
+Suggested structure:
+
+- `src/app` – Routes and pages.
+- `src/components` – Reusable UI components.
+- `src/features` – Business feature modules.
+- `src/lib` – Shared utilities and integrations.
+- `src/server` – Server-side business logic.
+- `src/server/services` – AI, pricing and business services.
+- `src/server/repositories` – Database access.
+- `src/db` – Drizzle schema and migrations.
+- `src/hooks` – Reusable React hooks.
+- `src/types` – TypeScript types.
+- `src/validators` – Zod schemas.
+- `src/config` – Application configuration.
+- `public` – Static assets.
+- `tests` – Unit and integration tests.
+
+Keep components reusable and avoid oversized files.
+
+---
+
+# 22. VERCEL DEPLOYMENT AND GITHUB
+
+Prepare the project for external deployment.
+
+Requirements:
+
+- Use a Vercel-compatible Next.js architecture.
+- Add the required Next.js configuration.
+- Add appropriate build scripts.
+- Add a `.gitignore`.
+- Add `.env.example`.
+- Add a complete `README.md`.
+- Add database migration instructions.
+- Add seed instructions.
+- Add deployment documentation.
+- Ensure no secrets are committed.
+- Ensure production builds work.
+- Ensure API routes use compatible serverless execution patterns.
+- Avoid persistent local filesystem storage.
+- Use Supabase for persistent database and file storage.
+- Configure production environment variables.
+- Document any background job or scheduled task requirements.
+
+Include these environment variable placeholders:
+
+`GEMINI_API_KEY`
+
+`NEXT_PUBLIC_SUPABASE_URL`
+
+`NEXT_PUBLIC_SUPABASE_ANON_KEY`
+
+`SUPABASE_SERVICE_ROLE_KEY`
+
+`DATABASE_URL`
+
+`MAPBOX_ACCESS_TOKEN`
+
+`NEXT_PUBLIC_APP_URL`
+
+`SENTRY_DSN`
+
+Do not invent real credentials.
+
+### GitHub
+
+Prepare the repository for easy GitHub synchronization.
+
+Use clear commit-ready file organization.
+
+Include instructions for:
+1. Connecting GitHub in Google AI Studio.
+2. Creating or linking a repository.
+3. Syncing generated code.
+4. Pulling and pushing changes.
+5. Cloning the repository locally.
+6. Installing dependencies.
+7. Configuring environment variables.
+8. Running the development server.
+9. Deploying to Vercel.
+
+---
+
+# 23. TESTING AND ACCEPTANCE CRITERIA
+
+Before considering the application complete, verify the following:
+
+**Authentication**
+- A user can register and log in.
+- Protected pages require authentication.
+- Users cannot access another business's private data.
+
+**Voice assistant**
+- Microphone permission is requested correctly.
+- Speech is transcribed.
+- Tamil-English input is supported where the selected model permits.
+- The assistant can ask follow-up questions.
+- Uncertain numbers require confirmation.
+- A text fallback works.
+- AI credentials are never exposed in browser code.
+
+**Product management**
+- Products can be created, edited and deleted.
+- Product images can be uploaded.
+- Product data persists after refreshing.
+
+**Pricing**
+- Unit cost calculations are correct.
+- Markup and target-margin calculations are correct.
+- Supplier price changes update recommendations.
+- Price changes require confirmation.
+
+**Catalogue**
+- Catalogue data is generated from saved products.
+- PDF export works.
+- Sharing respects privacy settings.
+
+**Analytics**
+- Charts use real saved or clearly marked sample records.
+- Filters update the displayed data.
+
+**Deployment**
+- Production build succeeds.
+- Environment variables are documented.
+- No secret keys are committed.
+- Vercel deployment instructions are complete.
+
+---
+
+# 24. FINAL BUILD INSTRUCTIONS
+
+Build in a structured sequence while maintaining the same design system throughout.
+
+Phase 1: Project architecture and design system.
+
+Phase 2: Public website, authentication and onboarding.
+
+Phase 3: Dashboard and navigation.
+
+Phase 4: Business profile, products and suppliers.
+
+Phase 5: AI voice assistant and conversation workflow.
+
+Phase 6: Cost analysis and pricing engine.
+
+Phase 7: Marketing studio and digital catalogue.
+
+Phase 8: Charts, analytics and maps.
+
+Phase 9: Security, database policies and file storage.
+
+Phase 10: Testing, responsive refinement and deployment preparation.
+
+Do not stop at Phase 1 or generate only frontend mockups. Continue until all major modules are implemented.
+
+If a feature requires external credentials, build the integration layer, provide setup instructions and show a clearly labelled demo mode until credentials are configured.
+
+Prioritize a working application over decorative complexity.
+
+**FINAL PRODUCT STANDARD:**
+
+VoiceFirst must feel like a professionally designed, technically credible Indian SaaS startup.
+
+The design must be distinctive Traditional White Brutalism. The voice assistant must be the central product experience. The backend must be modular and secure. The financial calculations must be accurate. The application must be responsive, accessible, testable and prepared for GitHub and Vercel deployment.
+
+Deliver the complete working project, not just a visual concept.

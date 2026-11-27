@@ -1,11 +1,102 @@
-<div align="center">
+# VoiceFirst — AI-Powered Micro-Commerce Intelligence
 
-<img width="1200" height="475" alt="GHBanner" src="https://github.com/user-attachments/assets/0aa67016-6eaf-458a-adb2-6e31a0763ed6" />
+**Speak Once. Build Your Business.**
 
-  <h1>Built with AI Studio</h2>
+VoiceFirst is a full-stack SaaS platform built for Indian artisans, street vendors, home-based entrepreneurs, and local manufacturers using a **Traditional White Brutalist** design system, **Supabase** (Auth, PostgreSQL, Row-Level Security, Private Storage), **Drizzle ORM**, and **Google Gemini AI**.
 
-  <p>The fastest path from prompt to production with Gemini.</p>
+---
 
-  <a href="https://aistudio.google.com/apps">Start building</a>
+## 1. Environment Variables
 
-</div>
+Copy `.env.example` to `.env` (never commit `.env` to Git) or configure these secrets in AI Studio **Settings > Secrets**:
+
+| Variable | Visibility | Purpose |
+| :--- | :--- | :--- |
+| `NEXT_PUBLIC_SUPABASE_URL` | Public Browser + Server | Your Supabase Project URL (`https://<ref>.supabase.co`) |
+| `NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY` | Public Browser + Server | Your Supabase Publishable (`sb_publishable_...`) key |
+| `SUPABASE_SECRET_KEY` | **Server-Only** | Privileged Supabase Secret (`sb_secret_...`) key for server JWT verification & signed Storage URLs |
+| `DATABASE_URL` | **Server-Only** | PostgreSQL connection string (`postgresql://postgres:[YOUR-DATABASE-PASSWORD]@db.<ref>.supabase.co:5432/postgres`) |
+| `GEMINI_API_KEY` | **Server-Only** | Google Gemini API key for conversational voice, transcription, TTS, and marketing copy |
+| `APP_URL` / `NEXT_PUBLIC_APP_URL` | Public | Deployed origin URL for OAuth & email redirect callbacks |
+| `MAPBOX_ACCESS_TOKEN` | **Server-Only** (Optional) | Optional maps integration token |
+| `SENTRY_DSN` | **Server-Only** (Optional) | Optional error monitoring DSN |
+
+> **Security Note:** `SUPABASE_SECRET_KEY`, `DATABASE_URL`, and `GEMINI_API_KEY` are strictly server-only and are never exposed in Vite browser bundles.
+
+---
+
+## 2. Database Setup & Migrations (Supabase PostgreSQL + Drizzle ORM)
+
+Version-controlled SQL migrations live in `src/db/migrations/`:
+
+1. `0000_initial_voicefirst_schema.sql` — All 21 normalized tables (`profiles`, `businesses`, `business_members`, `suppliers`, `inventory`, `supplier_materials`, `material_prices`, `products`, `product_images`, `product_materials`, `cost_records`, `pricing_recommendations`, `sales_records`, `conversations`, `conversation_messages`, `voice_transcripts`, `marketing_contents`, `catalogues`, `catalogue_products`, `notifications`, `audit_logs`).
+2. `0001_rls_and_storage.sql` — Enables **Row-Level Security (RLS)** on all 21 tables, creates `handle_new_user()` auth profile trigger, creates private Supabase Storage buckets (`product-images` and `business-documents`), and applies business-scoped `storage.objects` policies.
+
+### How to Apply Migrations
+
+1. Set `DATABASE_URL` in your environment with your actual Supabase database password:
+   ```bash
+   export DATABASE_URL="postgresql://postgres:YOUR_ACTUAL_PASSWORD@db.pmjyhbyuswuikuolumgs.supabase.co:5432/postgres"
+   ```
+2. Apply all migrations in order using Drizzle:
+   ```bash
+   npm run db:migrate
+   ```
+   *(Alternatively, paste `src/db/migrations/0000_initial_voicefirst_schema.sql` followed by `src/db/migrations/0001_rls_and_storage.sql` into the Supabase SQL Editor and run them.)*
+
+3. Seed the clearly-labelled demonstration business (**Madurai Handcraft Works**):
+   ```bash
+   npm run db:seed
+   ```
+
+4. If you later edit `src/db/schema.ts`, generate a new migration with:
+   ```bash
+   npm run db:generate
+   ```
+
+---
+
+## 3. Supabase Authentication & Storage Setup
+
+1. In your Supabase Dashboard → **Authentication → URL Configuration**:
+   - Add your local URL (`http://localhost:3000/auth/callback` and `http://localhost:3000/reset-password`) and deployed production URL (`https://your-domain.vercel.app/auth/callback`) to **Redirect URLs**.
+2. Enable **Email** provider and **Google** OAuth provider under **Authentication → Providers**.
+3. Storage buckets `product-images` (5 MB max; JPEG/PNG/WEBP) and `business-documents` (10 MB max; PDF/JPEG/PNG) are provisioned as **private (`public = false`)** by `0001_rls_and_storage.sql` and accessed strictly via server-generated signed URLs.
+
+---
+
+## 4. Development, Testing & Build
+
+```bash
+# Install dependencies
+npm install
+
+# Run full-stack Express + Vite dev server on port 3000
+npm run dev
+
+# Run TypeScript check
+npm run lint
+
+# Run Vitest unit & authorization tests
+npm test
+
+# Build production frontend bundle
+npm run build
+
+# Start production server
+npm run start
+```
+
+---
+
+## 5. GitHub & Vercel Deployment
+
+1. **Connect GitHub in Google AI Studio**: Click the GitHub integration button in AI Studio, create or link your repository, and sync generated files (`.env*` is excluded via `.gitignore`).
+2. **Pull / Push Locally**:
+   ```bash
+   git clone <your-repo-url>
+   cd <your-repo>
+   npm install
+   cp .env.example .env
+   ```
+3. **Deploy**: Configure all environment variables from Section 1 in your hosting provider (Vercel / Cloud Run), run `npm run db:migrate` once against your Supabase PostgreSQL instance, and deploy (`npm run build` + `npm run start`).

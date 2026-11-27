@@ -1,0 +1,6 @@
+{
+  "name": "VoiceFirst — AI Micro-Commerce Intelligence",
+  "description": "Speak Once. Build Your Business. Voice-first AI business intelligence, costing, pricing, marketing, and digital catalogues for Indian small businesses.",
+  "requestFramePermissions": ["microphone"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

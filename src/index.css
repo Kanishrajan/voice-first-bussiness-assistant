@@ -1,0 +1,69 @@
+@import "tailwindcss";
+
+@theme {
+  --font-display: "Manrope", system-ui, sans-serif;
+  --font-sans: "DM Sans", system-ui, sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, monospace;
+}
+
+@layer base {
+  :root {
+    --vf-white: #ffffff;
+    --vf-ivory: #f8f7f2;
+    --vf-stone: #eeece5;
+    --vf-indigo: #252a52;
+    --vf-terracotta: #b65c3b;
+    --vf-green: #536b4e;
+    --vf-charcoal: #171717;
+  }
+
+  html {
+    background-color: var(--vf-ivory);
+    color: var(--vf-charcoal);
+    font-family: var(--font-sans);
+    -webkit-font-smoothing: antialiased;
+  }
+
+  h1, h2, h3, h4, h5, h6 {
+    font-family: var(--font-display);
+    text-wrap: balance;
+  }
+}
+
+.brutalist-box {
+  background-color: #ffffff;
+  border: 2px solid #171717;
+  box-shadow: 4px 4px 0 #171717;
+}
+
+.brutalist-box-sm {
+  background-color: #ffffff;
+  border: 2px solid #171717;
+  box-shadow: 2px 2px 0 #171717;
+}
+
+.brutalist-btn {
+  border: 2px solid #171717;
+  box-shadow: 3px 3px 0 #171717;
+  transition: transform 140ms cubic-bezier(0.16, 1, 0.3, 1), box-shadow 140ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+.brutalist-btn:hover:not(:disabled) {
+  transform: translate(-1px, -1px);
+  box-shadow: 4px 4px 0 #171717;
+}
+
+.brutalist-btn:active:not(:disabled) {
+  transform: translate(2px, 2px);
+  box-shadow: 1px 1px 0 #171717;
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .brutalist-btn {
+    transition: none;
+  }
+}
