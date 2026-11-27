@@ -141,13 +141,18 @@ export function BusinessProfilePage() {
 }
 
 export function SettingsPage() {
-  const { user, health, workspace } = useAuth();
+  const { user, health, workspace, refreshHealth } = useAuth();
 
   return (
     <AppShell>
       <SectionHeader
         title="Settings, Security & Integrations"
         subtitle="Inspect live Supabase, PostgreSQL, Gemini AI, and Storage integration status."
+        action={
+          <BrutalistButton type="button" size="sm" variant="secondary" onClick={() => void refreshHealth()}>
+            Refresh Status
+          </BrutalistButton>
+        }
       />
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
         <BrutalistPanel className="space-y-3">
@@ -172,7 +177,7 @@ export function SettingsPage() {
             <StatusNotice
               tone="warning"
               title="Missing Environment Variables"
-              message={`Configure in AI Studio Settings > Secrets or .env: ${health!.missingEnvVars.join(', ')}`}
+              message={`Add ${health!.missingEnvVars.join(', ')} in Vercel Project Settings > Environment Variables (and redeploy), AI Studio Secrets, or .env. Ensure DATABASE_URL replaces [YOUR-DATABASE-PASSWORD] with your real database password.`}
             />
           )}
         </BrutalistPanel>

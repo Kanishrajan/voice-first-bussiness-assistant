@@ -1,14 +1,23 @@
 import { GoogleGenAI, Type, ThinkingLevel } from '@google/genai';
 
+export function getGeminiApiKey(): string {
+  return (
+    process.env.GEMINI_API_KEY ||
+    process.env.GOOGLE_API_KEY ||
+    process.env.GOOGLE_GENERATIVE_AI_API_KEY ||
+    ''
+  ).trim();
+}
+
 export function getMissingGeminiEnvVars(): string[] {
-  return process.env.GEMINI_API_KEY ? [] : ['GEMINI_API_KEY'];
+  return getGeminiApiKey() ? [] : ['GEMINI_API_KEY'];
 }
 
 function getGeminiClient(): GoogleGenAI {
-  const apiKey = process.env.GEMINI_API_KEY;
+  const apiKey = getGeminiApiKey();
   if (!apiKey) {
     throw new Error(
-      'GEMINI_API_KEY is not configured. Add GEMINI_API_KEY in AI Studio Settings > Secrets.',
+      'GEMINI_API_KEY is not configured. Add GEMINI_API_KEY in Vercel Environment Variables, AI Studio Secrets, or .env.',
     );
   }
   return new GoogleGenAI({

@@ -201,7 +201,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
             <StatusNotice
               tone="info"
               title="Environment Configuration Required for Full Live Persistence"
-              message={`Missing server environment variables: ${health.missingEnvVars.join(', ')}. Configure them in AI Studio Settings > Secrets or .env to enable live PostgreSQL & Storage operations.`}
+              message={`Missing or incomplete server environment variables: ${health.missingEnvVars.join(', ')}. Configure them in Vercel Project Settings > Environment Variables (then redeploy), AI Studio Secrets, or .env.`}
               action={
                 <BrutalistButton size="sm" variant="secondary" onClick={() => navigate('/settings')}>
                   View Setup
