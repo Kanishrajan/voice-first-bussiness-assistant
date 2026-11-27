@@ -2,28 +2,15 @@ import 'dotenv/config';
 import express from 'express';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { apiRouter } from './src/server/routes/api.ts';
+import { createApiApp } from './src/server/app.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
 async function startServer() {
-  const app = express();
+  const app = createApiApp();
   const port = Number(process.env.PORT || 3000);
   const isProd = process.env.NODE_ENV === 'production';
-
-  app.set('trust proxy', 1);
-  app.use(express.json({ limit: '12mb' }));
-  app.use(express.urlencoded({ extended: true }));
-
-  // Basic security headers (compatible with AI Studio preview iframe)
-  app.use((_req, res, next) => {
-    res.setHeader('X-Content-Type-Options', 'nosniff');
-    res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
-    next();
-  });
-
-  app.use('/api', apiRouter);
 
   if (!isProd) {
     const { createServer: createViteServer } = await import('vite');

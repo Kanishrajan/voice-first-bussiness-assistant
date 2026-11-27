@@ -23,7 +23,7 @@ interface AuthState {
   setActiveBusinessId: (id: string) => void;
   enterDemoMode: () => Promise<void>;
   exitDemoMode: () => void;
-  refreshWorkspace: () => Promise<void>;
+  refreshWorkspace: (targetBusinessId?: string) => Promise<void>;
   refreshHealth: () => Promise<void>;
   signOut: () => Promise<void>;
 }
@@ -130,13 +130,16 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       // Hydrate runtime public Supabase config if injected at runtime via server env
       if (!isBrowserSupabaseConfigured()) {
         try {
-          const pub = await apiFetch<{ supabaseUrl: string; supabasePublishableKey: string }>(
-            '/api/public-config',
-          );
+          const pub = await apiFetch<{
+            supabaseUrl: string;
+            supabasePublishableKey: string;
+            appUrl?: string;
+          }>('/api/public-config');
           if (pub.supabaseUrl && pub.supabasePublishableKey) {
             setRuntimeSupabaseConfig({
               url: pub.supabaseUrl,
               publishableKey: pub.supabasePublishableKey,
+              appUrl: pub.appUrl,
             });
           }
         } catch {
@@ -181,13 +184,16 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     };
   }, [loadWorkspaceForSession, refreshHealth]);
 
-  const refreshWorkspace = useCallback(async () => {
-    if (session) {
-      await loadWorkspaceForSession(session, activeBusinessId);
-    } else if (demoMode) {
-      await enterDemoMode();
-    }
-  }, [activeBusinessId, demoMode, enterDemoMode, loadWorkspaceForSession, session]);
+  const refreshWorkspace = useCallback(
+    async (targetBusinessId?: string) => {
+      if (session) {
+        await loadWorkspaceForSession(session, targetBusinessId ?? activeBusinessId);
+      } else if (demoMode) {
+        await enterDemoMode();
+      }
+    },
+    [activeBusinessId, demoMode, enterDemoMode, loadWorkspaceForSession, session],
+  );
 
   const signOut = useCallback(async () => {
     const supabase = getSupabaseBrowserClient();

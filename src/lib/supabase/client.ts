@@ -4,6 +4,7 @@ import type { SupabaseClient } from '@supabase/supabase-js';
 export interface PublicSupabaseConfig {
   url: string;
   publishableKey: string;
+  appUrl?: string;
 }
 
 let browserClient: SupabaseClient | null = null;
@@ -24,7 +25,14 @@ export function getEnvSupabaseConfig(): Partial<PublicSupabaseConfig> {
     runtimeConfigCache?.publishableKey ||
     '';
 
-  return { url, publishableKey };
+  const appUrl =
+    import.meta.env.NEXT_PUBLIC_APP_URL ||
+    import.meta.env.NEXT_PUBLIC_SITE_URL ||
+    import.meta.env.VITE_APP_URL ||
+    runtimeConfigCache?.appUrl ||
+    '';
+
+  return { url, publishableKey, appUrl };
 }
 
 export function setRuntimeSupabaseConfig(config: PublicSupabaseConfig) {

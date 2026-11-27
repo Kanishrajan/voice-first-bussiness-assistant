@@ -33,7 +33,8 @@ import { formatINR } from '../../lib/api/client';
 const CHART_COLORS = ['#252A52', '#B65C3B', '#536B4E', '#171717', '#7A6F5D'];
 
 export function DashboardPage() {
-  const { workspace, workspaceLoading, workspaceError, refreshWorkspace } = useAuth();
+  const { session, demoMode, workspace, workspaceLoading, workspaceError, refreshWorkspace } =
+    useAuth();
   const navigate = useNavigate();
   const [dateRange, setDateRange] = useState<'7d' | '30d' | '90d' | 'all'>('30d');
 
@@ -120,6 +121,9 @@ export function DashboardPage() {
   }, [suppliers]);
 
   const pendingReviews = products.filter((p) => p.status === 'needs_price_review');
+  const needsBusinessOnboarding = Boolean(
+    session && !demoMode && !workspaceLoading && !workspace?.business,
+  );
 
   return (
     <AppShell>
@@ -160,6 +164,21 @@ export function DashboardPage() {
 
       {workspaceLoading ? (
         <SkeletonRows count={6} />
+      ) : needsBusinessOnboarding ? (
+        <EmptyState
+          title="Welcome to VoiceFirst — Complete Your Business Profile"
+          description="Your email and session are verified! Set up your business name, city, and preferred voice language to start adding products, materials, and catalogues."
+          action={
+            <div className="flex flex-wrap justify-center gap-3">
+              <BrutalistButton variant="accent" onClick={() => navigate('/onboarding')}>
+                <span>Set Up Business Profile</span>
+              </BrutalistButton>
+              <BrutalistButton variant="secondary" onClick={() => navigate('/settings')}>
+                <span>Account Settings</span>
+              </BrutalistButton>
+            </div>
+          }
+        />
       ) : products.length === 0 ? (
         <EmptyState
           title="Your workspace has no products yet"

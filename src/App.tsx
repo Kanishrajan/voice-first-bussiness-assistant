@@ -1,8 +1,9 @@
 import React from 'react';
-import { BrowserRouter, Navigate, Route, Routes } from 'react-router-dom';
+import { BrowserRouter, Link, Navigate, Route, Routes } from 'react-router-dom';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { AuthProvider, useAuth } from './lib/auth/AuthContext';
-import { LoadingSpinner } from './components/ui/BrutalistUI';
+import { BrutalistButton, BrutalistPanel, LoadingSpinner } from './components/ui/BrutalistUI';
+import { PublicLayout } from './components/layout/PublicLayout';
 import { LandingPage } from './features/public/LandingPage';
 import {
   AboutPage,
@@ -31,7 +32,7 @@ import { BusinessProfilePage, SettingsPage } from './features/business/BusinessA
 const queryClient = new QueryClient();
 
 function ProtectedRoute({ children }: { children: React.ReactNode }) {
-  const { loading, session, demoMode, businesses } = useAuth();
+  const { loading, session, demoMode } = useAuth();
 
   if (loading) {
     return (
@@ -45,11 +46,38 @@ function ProtectedRoute({ children }: { children: React.ReactNode }) {
     return <Navigate to="/login" replace />;
   }
 
-  if (session && !demoMode && businesses.length === 0 && window.location.pathname !== '/onboarding') {
-    return <Navigate to="/onboarding" replace />;
-  }
-
   return <>{children}</>;
+}
+
+function NotFoundPage() {
+  return (
+    <PublicLayout>
+      <div className="max-w-lg mx-auto px-4 py-16">
+        <BrutalistPanel className="space-y-4">
+          <span className="font-mono text-xs font-bold text-[#B65C3B]">404 — PAGE NOT FOUND</span>
+          <h1 className="font-display text-2xl font-extrabold text-[#171717]">
+            This route does not exist
+          </h1>
+          <p className="text-sm text-[#4A4A45]">
+            The requested VoiceFirst page could not be found. Verify the URL or return to your
+            workspace.
+          </p>
+          <div className="flex flex-wrap gap-3 pt-2">
+            <Link to="/">
+              <BrutalistButton type="button" variant="primary">
+                Return Home
+              </BrutalistButton>
+            </Link>
+            <Link to="/dashboard">
+              <BrutalistButton type="button" variant="secondary">
+                Open Dashboard
+              </BrutalistButton>
+            </Link>
+          </div>
+        </BrutalistPanel>
+      </div>
+    </PublicLayout>
+  );
 }
 
 export default function App() {
@@ -72,7 +100,7 @@ export default function App() {
             <Route path="/catalogue/share/:slug" element={<PublicCatalogueViewPage />} />
 
             {/* Onboarding */}
-            <Route path="/onboarding" element={<OnboardingPage />} />
+            <Route path="/onboarding" element={<ProtectedRoute><OnboardingPage /></ProtectedRoute>} />
 
             {/* Authenticated Application */}
             <Route path="/dashboard" element={<ProtectedRoute><DashboardPage /></ProtectedRoute>} />
@@ -90,7 +118,7 @@ export default function App() {
             <Route path="/locations" element={<ProtectedRoute><LocationsPage /></ProtectedRoute>} />
             <Route path="/settings" element={<ProtectedRoute><SettingsPage /></ProtectedRoute>} />
 
-            <Route path="*" element={<Navigate to="/" replace />} />
+            <Route path="*" element={<NotFoundPage />} />
           </Routes>
         </BrowserRouter>
       </AuthProvider>

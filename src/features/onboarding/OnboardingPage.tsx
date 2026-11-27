@@ -2,10 +2,16 @@ import { useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { ArrowLeft, ArrowRight, CheckCircle2, Mic } from 'lucide-react';
 import { PublicLayout } from '../../components/layout/PublicLayout';
-import { BrutalistButton, BrutalistPanel, StatusNotice } from '../../components/ui/BrutalistUI';
+import {
+  BrutalistButton,
+  BrutalistPanel,
+  LoadingSpinner,
+  StatusNotice,
+} from '../../components/ui/BrutalistUI';
 import { useAuth } from '../../lib/auth/AuthContext';
 import { apiFetch } from '../../lib/api/client';
-import type { LanguageCode } from '../../types/voicefirst';
+import { getSupabaseBrowserClient } from '../../lib/supabase/client';
+import type { BusinessProfile, LanguageCode } from '../../types/voicefirst';
 
 const LANGUAGES: Array<{ code: LanguageCode; label: string }> = [
   { code: 'ta-en', label: 'Tamil + English (Tanglish)' },
@@ -29,7 +35,7 @@ const CATEGORIES = [
 
 export function OnboardingPage() {
   const navigate = useNavigate();
-  const { session, refreshWorkspace } = useAuth();
+  const { loading: authLoading, session, refreshWorkspace } = useAuth();
   const [step, setStep] = useState(1);
   const [language, setLanguage] = useState<LanguageCode>('ta-en');
   const [businessName, setBusinessName] = useState('');
@@ -43,29 +49,40 @@ export function OnboardingPage() {
   const [error, setError] = useState<string | null>(null);
 
   const handleSaveBusiness = async (goToAssistant: boolean) => {
-    if (!session) {
+    const supabase = getSupabaseBrowserClient();
+    const freshSession = supabase
+      ? (await supabase.auth.getSession()).data.session ?? session
+      : session;
+
+    if (!freshSession) {
       setError('Sign in first to create a persistent business workspace.');
       return;
     }
+
     setBusy(true);
     setError(null);
     try {
-      await apiFetch('/api/businesses', {
+      const result = await apiFetch<{ business: BusinessProfile }>('/api/businesses', {
         method: 'POST',
-        accessToken: session.access_token,
+        accessToken: freshSession.access_token,
         body: JSON.stringify({
-          name: businessName || 'My Local Business',
-          businessType,
+          name: businessName.trim() || 'My Local Business',
+          businessType: businessType.trim() || 'Artisan Workshop',
           category,
-          city: city || null,
-          state: stateName || 'Tamil Nadu',
-          address: locationConsent ? address : null,
+          city: city.trim() || null,
+          state: stateName.trim() || 'Tamil Nadu',
+          address: locationConsent ? address.trim() || null : null,
           locationConsent,
           preferredLanguage: language,
         }),
       });
-      await refreshWorkspace();
-      navigate(goToAssistant ? '/assistant' : '/dashboard');
+
+      if (!result?.business?.id) {
+        throw new Error('Business creation did not return a valid workspace record.');
+      }
+
+      await refreshWorkspace(result.business.id);
+      navigate(goToAssistant ? '/assistant' : '/dashboard', { replace: true });
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Unable to save business');
     } finally {
@@ -84,29 +101,44 @@ export function OnboardingPage() {
             <button
               type="button"
               onClick={() => navigate('/dashboard')}
-              className="text-xs font-semibold text-[#4A4A45] hover:text-[#171717] underline"
+              className="text-xs font-semibold text-[#4A4A45] hover:text-[#171717] underline cursor-pointer"
             >
-              Skip optional steps
+              Skip to Dashboard
             </button>
           </div>
 
+          {authLoading ? (
+            <LoadingSpinner label="Verifying your Supabase session..." />
+          ) : !session ? (
+            <StatusNotice
+              tone="warning"
+              title="Sign In Required to Save Business"
+              message="Please sign in with your Supabase account before saving your business workspace."
+              action={
+                <BrutalistButton type="button" size="sm" onClick={() => navigate('/login')}>
+                  Go to Sign In
+                </BrutalistButton>
+              }
+            />
+          ) : null}
+
           {error && <StatusNotice tone="error" title="Onboarding Error" message={error} />}
 
-          {step === 1 && (
+          {!authLoading && step === 1 && (
             <div className="space-y-4">
               <h1 className="font-display text-3xl font-extrabold">Welcome to VoiceFirst</h1>
               <p className="text-sm text-[#40403C] leading-relaxed">
                 Let us set up your business profile in under two minutes. You can speak to the AI
                 assistant to add your first product right after.
               </p>
-              <BrutalistButton onClick={() => setStep(2)}>
+              <BrutalistButton type="button" onClick={() => setStep(2)}>
                 <span>Begin Setup</span>
                 <ArrowRight className="w-4 h-4" />
               </BrutalistButton>
             </div>
           )}
 
-          {step === 2 && (
+          {!authLoading && step === 2 && (
             <div className="space-y-4">
               <h2 className="text-2xl font-bold">Select Preferred Language</h2>
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
@@ -115,7 +147,7 @@ export function OnboardingPage() {
                     key={l.code}
                     type="button"
                     onClick={() => setLanguage(l.code)}
-                    className={`p-3 text-left border-2 border-[#171717] text-sm font-semibold ${
+                    className={`p-3 text-left border-2 border-[#171717] text-sm font-semibold cursor-pointer ${
                       language === l.code ? 'bg-[#171717] text-white' : 'bg-white hover:bg-[#EEECE5]'
                     }`}
                   >
@@ -126,7 +158,7 @@ export function OnboardingPage() {
             </div>
           )}
 
-          {step === 3 && (
+          {!authLoading && step === 3 && (
             <div className="space-y-4">
               <h2 className="text-2xl font-bold">Business Name &amp; Type</h2>
               <div>
@@ -151,7 +183,7 @@ export function OnboardingPage() {
             </div>
           )}
 
-          {step === 4 && (
+          {!authLoading && step === 4 && (
             <div className="space-y-4">
               <h2 className="text-2xl font-bold">Business Location (Optional)</h2>
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
@@ -199,7 +231,7 @@ export function OnboardingPage() {
             </div>
           )}
 
-          {step === 5 && (
+          {!authLoading && step === 5 && (
             <div className="space-y-4">
               <h2 className="text-2xl font-bold">Select Business Category</h2>
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
@@ -208,7 +240,7 @@ export function OnboardingPage() {
                     key={cat}
                     type="button"
                     onClick={() => setCategory(cat)}
-                    className={`p-3 text-left border-2 border-[#171717] text-sm font-semibold ${
+                    className={`p-3 text-left border-2 border-[#171717] text-sm font-semibold cursor-pointer ${
                       category === cat ? 'bg-[#252A52] text-white' : 'bg-white hover:bg-[#EEECE5]'
                     }`}
                   >
@@ -219,43 +251,56 @@ export function OnboardingPage() {
             </div>
           )}
 
-          {step === 6 && (
+          {!authLoading && step === 6 && (
             <div className="space-y-5">
               <div className="flex items-center gap-3 text-[#536B4E]">
                 <CheckCircle2 className="w-6 h-6" />
                 <h2 className="text-2xl font-bold text-[#171717]">Meet Your Voice Assistant</h2>
               </div>
               <p className="text-sm text-[#40403C] leading-relaxed">
-                Save <strong>{businessName || 'your business'}</strong> now and create your first
-                product by speaking in {language}, or jump straight to the dashboard.
+                Save <strong>{businessName.trim() || 'your business'}</strong> now and create your
+                first product by speaking in {language}, or jump straight to the dashboard.
               </p>
               <div className="flex flex-wrap gap-3">
                 <BrutalistButton
+                  type="button"
                   variant="accent"
-                  disabled={busy}
-                  onClick={() => handleSaveBusiness(true)}
+                  disabled={busy || !session}
+                  onClick={() => void handleSaveBusiness(true)}
                 >
                   <Mic className="w-4 h-4" />
                   <span>{busy ? 'Saving...' : 'Save & Speak First Product'}</span>
                 </BrutalistButton>
                 <BrutalistButton
+                  type="button"
                   variant="primary"
-                  disabled={busy}
-                  onClick={() => handleSaveBusiness(false)}
+                  disabled={busy || !session}
+                  onClick={() => void handleSaveBusiness(false)}
                 >
-                  <span>Save &amp; View Dashboard</span>
+                  <span>{busy ? 'Saving...' : 'Save & View Dashboard'}</span>
+                </BrutalistButton>
+              </div>
+              <div className="pt-4 border-t border-[#171717]/15">
+                <BrutalistButton
+                  type="button"
+                  variant="secondary"
+                  disabled={busy}
+                  onClick={() => setStep(5)}
+                >
+                  <ArrowLeft className="w-4 h-4" />
+                  <span>Back</span>
                 </BrutalistButton>
               </div>
             </div>
           )}
 
-          {step > 1 && step < 6 && (
+          {!authLoading && step > 1 && step < 6 && (
             <div className="flex items-center justify-between pt-4 border-t border-[#171717]/15">
-              <BrutalistButton variant="secondary" onClick={() => setStep(step - 1)}>
+              <BrutalistButton type="button" variant="secondary" onClick={() => setStep(step - 1)}>
                 <ArrowLeft className="w-4 h-4" />
                 <span>Back</span>
               </BrutalistButton>
-              <BrutalistButton onClick={() => setStep(step + 1)}>
+              <BrutalistButton type="button" onClick={() => setStep(step + 1)}>
                 <span>Continue</span>
                 <ArrowRight className="w-4 h-4" />
               </BrutalistButton>

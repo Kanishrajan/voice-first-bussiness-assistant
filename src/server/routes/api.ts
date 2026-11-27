@@ -107,11 +107,16 @@ apiRouter.get('/health', (_req, res) => {
   });
 });
 
-// 2. Public Supabase Config (strictly public URL + publishable key only)
+// 2. Public Supabase Config (strictly public URL + publishable key + public app URL only)
 apiRouter.get('/public-config', (_req, res) => {
   res.json({
     supabaseUrl: getPublicSupabaseUrl(),
     supabasePublishableKey: getPublicSupabasePublishableKey(),
+    appUrl:
+      process.env.NEXT_PUBLIC_APP_URL ||
+      process.env.NEXT_PUBLIC_SITE_URL ||
+      process.env.APP_URL ||
+      '',
     mapsConfigured: Boolean(process.env.MAPBOX_ACCESS_TOKEN || process.env.GOOGLE_MAPS_API_KEY),
   });
 });

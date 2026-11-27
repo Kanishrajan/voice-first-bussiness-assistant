@@ -17,7 +17,7 @@ Copy `.env.example` to `.env` (never commit `.env` to Git) or configure these se
 | `SUPABASE_SECRET_KEY` | **Server-Only** | Privileged Supabase Secret (`sb_secret_...`) key for server JWT verification & signed Storage URLs |
 | `DATABASE_URL` | **Server-Only** | PostgreSQL connection string (`postgresql://postgres:[YOUR-DATABASE-PASSWORD]@db.<ref>.supabase.co:5432/postgres`) |
 | `GEMINI_API_KEY` | **Server-Only** | Google Gemini API key for conversational voice, transcription, TTS, and marketing copy |
-| `APP_URL` / `NEXT_PUBLIC_APP_URL` | Public | Deployed origin URL for OAuth & email redirect callbacks |
+| `APP_URL` / `NEXT_PUBLIC_APP_URL` / `NEXT_PUBLIC_SITE_URL` | Public | Production app URL (`https://voice-first-bussiness-assistant.vercel.app`; `http://localhost:3000` in local `.env` only) |
 | `MAPBOX_ACCESS_TOKEN` | **Server-Only** (Optional) | Optional maps integration token |
 | `SENTRY_DSN` | **Server-Only** (Optional) | Optional error monitoring DSN |
 
@@ -59,8 +59,12 @@ Version-controlled SQL migrations live in `src/db/migrations/`:
 ## 3. Supabase Authentication & Storage Setup
 
 1. In your Supabase Dashboard → **Authentication → URL Configuration**:
-   - Add your local URL (`http://localhost:3000/auth/callback` and `http://localhost:3000/reset-password`) and deployed production URL (`https://your-domain.vercel.app/auth/callback`) to **Redirect URLs**.
-2. Enable **Email** provider and **Google** OAuth provider under **Authentication → Providers**.
+   - **Site URL**: `https://voice-first-bussiness-assistant.vercel.app`
+   - **Redirect URLs**:
+     - `https://voice-first-bussiness-assistant.vercel.app/auth/callback`
+     - `https://voice-first-bussiness-assistant.vercel.app/reset-password`
+     - Local development only: `http://localhost:3000/auth/callback` and `http://localhost:3000/reset-password`
+2. Enable **Email** provider (with PKCE / email confirmation enabled) and **Google** OAuth provider under **Authentication → Providers**.
 3. Storage buckets `product-images` (5 MB max; JPEG/PNG/WEBP) and `business-documents` (10 MB max; PDF/JPEG/PNG) are provisioned as **private (`public = false`)** by `0001_rls_and_storage.sql` and accessed strictly via server-generated signed URLs.
 
 ---
@@ -99,4 +103,12 @@ npm run start
    npm install
    cp .env.example .env
    ```
-3. **Deploy**: Configure all environment variables from Section 1 in your hosting provider (Vercel / Cloud Run), run `npm run db:migrate` once against your Supabase PostgreSQL instance, and deploy (`npm run build` + `npm run start`).
+3. **Configure Vercel Environment Variables** (`Project Settings → Environment Variables`):
+   - `NEXT_PUBLIC_APP_URL` = `https://voice-first-bussiness-assistant.vercel.app`
+   - `NEXT_PUBLIC_SITE_URL` = `https://voice-first-bussiness-assistant.vercel.app`
+   - `NEXT_PUBLIC_SUPABASE_URL` = `https://pmjyhbyuswuikuolumgs.supabase.co`
+   - `NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY` = `sb_publishable_...`
+   - `SUPABASE_SECRET_KEY` = `sb_secret_...` *(Server-only)*
+   - `DATABASE_URL` = `postgresql://postgres:[YOUR-DATABASE-PASSWORD]@db.pmjyhbyuswuikuolumgs.supabase.co:5432/postgres` *(Server-only)*
+   - `GEMINI_API_KEY` = `...` *(Server-only)*
+4. **Deploy**: Run `npm run db:migrate` once against your Supabase PostgreSQL instance, and deploy on Vercel (`vercel.json` handles client-side route rewrites including `/auth/callback` and `/reset-password`).
