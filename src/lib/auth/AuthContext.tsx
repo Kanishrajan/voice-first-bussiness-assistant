@@ -20,6 +20,7 @@ interface AuthState {
   workspace: WorkspacePayload | null;
   workspaceLoading: boolean;
   workspaceError: string | null;
+  mapboxAccessToken: string;
   setActiveBusinessId: (id: string) => void;
   enterDemoMode: () => Promise<void>;
   exitDemoMode: () => void;
@@ -41,6 +42,12 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const [workspace, setWorkspace] = useState<WorkspacePayload | null>(null);
   const [workspaceLoading, setWorkspaceLoading] = useState(false);
   const [workspaceError, setWorkspaceError] = useState<string | null>(null);
+  const [mapboxAccessToken, setMapboxAccessToken] = useState<string>(
+    () =>
+      import.meta.env.NEXT_PUBLIC_MAPBOX_ACCESS_TOKEN ||
+      import.meta.env.VITE_MAPBOX_ACCESS_TOKEN ||
+      '',
+  );
 
   const refreshHealth = useCallback(async () => {
     try {
@@ -127,20 +134,24 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     async function bootstrap() {
       await refreshHealth();
 
-      // Hydrate runtime public Supabase config if injected at runtime via server env
-      if (!isBrowserSupabaseConfigured()) {
+      // Hydrate runtime public config (Supabase + Mapbox pk.* token) if injected via server env
+      if (!isBrowserSupabaseConfigured() || !mapboxAccessToken) {
         try {
           const pub = await apiFetch<{
             supabaseUrl: string;
             supabasePublishableKey: string;
             appUrl?: string;
+            mapboxAccessToken?: string;
           }>('/api/public-config');
-          if (pub.supabaseUrl && pub.supabasePublishableKey) {
+          if (!isBrowserSupabaseConfigured() && pub.supabaseUrl && pub.supabasePublishableKey) {
             setRuntimeSupabaseConfig({
               url: pub.supabaseUrl,
               publishableKey: pub.supabasePublishableKey,
               appUrl: pub.appUrl,
             });
+          }
+          if (pub.mapboxAccessToken) {
+            setMapboxAccessToken(pub.mapboxAccessToken);
           }
         } catch {
           // Ignore if public config unavailable
@@ -221,6 +232,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         workspace,
         workspaceLoading,
         workspaceError,
+        mapboxAccessToken,
         setActiveBusinessId: (id) => {
           setActiveBusinessId(id);
           if (session) {

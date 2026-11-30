@@ -4,6 +4,7 @@ import {
   Mic,
   Pause,
   Play,
+  Plus,
   Send,
   Square,
   Trash2,
@@ -40,6 +41,7 @@ interface ChatTurn {
 interface ExtractedDraft {
   name: string;
   category: string;
+  unit: string;
   materialsSummary: string;
   productionMethod: string;
   craftsmanshipNotes: string;
@@ -53,6 +55,30 @@ interface ExtractedDraft {
   description: string;
 }
 
+const DEFAULT_WELCOME_TURN: ChatTurn = {
+  id: 'welcome',
+  role: 'assistant',
+  content:
+    'Vanakkam! I am VoiceFirst. Tell me about your business or a product you make — you can speak in Tamil, English, Hindi, or mix languages. What product shall we work on today?',
+};
+
+const EMPTY_DRAFT: ExtractedDraft = {
+  name: '',
+  category: 'Handicraft',
+  unit: 'piece',
+  materialsSummary: '',
+  productionMethod: '',
+  craftsmanshipNotes: '',
+  batchQuantity: 10,
+  rawMaterialCost: 0,
+  labourCost: 0,
+  packagingCost: 0,
+  transportationCost: 0,
+  otherExpenses: 0,
+  suggestedSellingPrice: 0,
+  description: '',
+};
+
 const LANG_OPTIONS: Array<{ code: LanguageCode; label: string; bcp47: string }> = [
   { code: 'ta-en', label: 'Tamil + English (Tanglish)', bcp47: 'ta-IN' },
   { code: 'ta', label: 'Tamil (தமிழ்)', bcp47: 'ta-IN' },
@@ -65,43 +91,23 @@ const LANG_OPTIONS: Array<{ code: LanguageCode; label: string; bcp47: string }> 
 ];
 
 export function VoiceAssistantPage() {
-  const { session, activeBusinessId, workspace, refreshWorkspace } = useAuth();
+  const { session, activeBusinessId, workspace, refreshWorkspace, health } = useAuth();
   const [state, setState] = useState<AssistantState>('ready');
   const [language, setLanguage] = useState<LanguageCode>('ta-en');
   const [workflowStep, setWorkflowStep] = useState<'business' | 'product' | 'cost' | 'intelligence' | 'confirm'>('business');
   const [consentGiven, setConsentGiven] = useState(true);
   const [conversationId, setConversationId] = useState<string | undefined>(undefined);
-  const [turns, setTurns] = useState<ChatTurn[]>([
-    {
-      id: 'welcome',
-      role: 'assistant',
-      content:
-        'Vanakkam! I am VoiceFirst. Tell me about your business or a product you make — you can speak in Tamil, English, Hindi, or mix languages. What product shall we work on today?',
-    },
-  ]);
+  const [turns, setTurns] = useState<ChatTurn[]>([DEFAULT_WELCOME_TURN]);
+  const [hydratedConvId, setHydratedConvId] = useState<string | null>(null);
   const [liveTranscript, setLiveTranscript] = useState('');
   const [textInput, setTextInput] = useState('');
   const [pendingAmount, setPendingAmount] = useState<number | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [ttsNotice, setTtsNotice] = useState<string | null>(null);
   const [lastAudioBase64, setLastAudioBase64] = useState<string | null>(null);
   const [waveformBars, setWaveformBars] = useState<number[]>(Array(20).fill(8));
   const [isPaused, setIsPaused] = useState(false);
-
-  const [draft, setDraft] = useState<ExtractedDraft>({
-    name: '',
-    category: 'Handicraft',
-    materialsSummary: '',
-    productionMethod: '',
-    craftsmanshipNotes: '',
-    batchQuantity: 10,
-    rawMaterialCost: 0,
-    labourCost: 0,
-    packagingCost: 0,
-    transportationCost: 0,
-    otherExpenses: 0,
-    suggestedSellingPrice: 0,
-    description: '',
-  });
+  const [draft, setDraft] = useState<ExtractedDraft>(EMPTY_DRAFT);
   const [saveFeedback, setSaveFeedback] = useState<string | null>(null);
 
   const mediaRecorderRef = useRef<MediaRecorder | null>(null);
@@ -119,6 +125,75 @@ export function VoiceAssistantPage() {
     };
   }, []);
 
+  // Hydrate latest active conversation from PostgreSQL workspace on load
+  useEffect(() => {
+    const latest = workspace?.conversations?.[0];
+    if (!latest || hydratedConvId === latest.id || conversationId) return;
+
+    setConversationId(latest.id);
+    setHydratedConvId(latest.id);
+    if (latest.language) setLanguage(latest.language as LanguageCode);
+    if (
+      latest.workflowStep &&
+      ['business', 'product', 'cost', 'intelligence', 'confirm'].includes(latest.workflowStep)
+    ) {
+      setWorkflowStep(latest.workflowStep as typeof workflowStep);
+    }
+    if (latest.messages.length > 0) {
+      const mappedTurns: ChatTurn[] = latest.messages
+        .filter((m) => m.role === 'user' || m.role === 'assistant')
+        .map((m) => ({
+          id: m.id,
+          role: m.role as 'user' | 'assistant',
+          content: m.content,
+          needsNumericConfirmation: m.needsNumericConfirmation,
+          interpretedAmountInr: m.interpretedAmountInr ? Number(m.interpretedAmountInr) : null,
+        }));
+      if (mappedTurns.length > 0) {
+        setTurns(mappedTurns);
+        const lastMsg = mappedTurns[mappedTurns.length - 1];
+        if (lastMsg.role === 'assistant' && lastMsg.needsNumericConfirmation && lastMsg.interpretedAmountInr != null) {
+          setPendingAmount(lastMsg.interpretedAmountInr);
+          setState('waiting_confirmation');
+        }
+      }
+    }
+    if (latest.extractedDraft) {
+      const ed = latest.extractedDraft as Partial<ExtractedDraft>;
+      setDraft((prev) => ({
+        ...prev,
+        name: ed.name || prev.name,
+        category: ed.category || prev.category,
+        materialsSummary: ed.materialsSummary || prev.materialsSummary,
+        productionMethod: ed.productionMethod || prev.productionMethod,
+        craftsmanshipNotes: ed.craftsmanshipNotes || prev.craftsmanshipNotes,
+        batchQuantity: ed.batchQuantity ?? prev.batchQuantity,
+        rawMaterialCost: ed.rawMaterialCost ?? prev.rawMaterialCost,
+        labourCost: ed.labourCost ?? prev.labourCost,
+        packagingCost: ed.packagingCost ?? prev.packagingCost,
+        transportationCost: ed.transportationCost ?? prev.transportationCost,
+        otherExpenses: ed.otherExpenses ?? prev.otherExpenses,
+        suggestedSellingPrice: ed.suggestedSellingPrice ?? prev.suggestedSellingPrice,
+        description: ed.description || prev.description,
+      }));
+    }
+  }, [workspace?.conversations, hydratedConvId, conversationId]);
+
+  const startNewConversation = () => {
+    stopSpeaking();
+    setConversationId(undefined);
+    setHydratedConvId('new');
+    setWorkflowStep('business');
+    setTurns([DEFAULT_WELCOME_TURN]);
+    setPendingAmount(null);
+    setDraft(EMPTY_DRAFT);
+    setSaveFeedback(null);
+    setErrorMsg(null);
+    setTtsNotice(null);
+    setLastAudioBase64(null);
+    setState('ready');
+  };
+
   const stopSpeaking = () => {
     if (audioElRef.current) {
       audioElRef.current.pause();
@@ -132,6 +207,7 @@ export function VoiceAssistantPage() {
 
   const playAudioReply = async (text: string) => {
     if (!session) return;
+    setTtsNotice(null);
     try {
       const tts = await apiFetch<{ audioBase64: string | null }>('/api/assistant/tts', {
         method: 'POST',
@@ -148,14 +224,17 @@ export function VoiceAssistantPage() {
         await audio.play();
         return;
       }
-    } catch {
-      // Fallback to Web Speech Synthesis when server TTS unavailable
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Server TTS unavailable';
       if ('speechSynthesis' in window) {
+        setTtsNotice(`Using browser voice playback (${msg}).`);
         const utter = new SpeechSynthesisUtterance(text);
         utter.lang = LANG_OPTIONS.find((l) => l.code === language)?.bcp47 || 'en-IN';
         setState('responding');
         utter.onend = () => setState('ready');
         window.speechSynthesis.speak(utter);
+      } else {
+        setTtsNotice(`Audio playback unavailable: ${msg}`);
       }
     }
   };
@@ -207,6 +286,7 @@ export function VoiceAssistantPage() {
       });
 
       setConversationId(res.conversationId);
+      setHydratedConvId(res.conversationId);
       setWorkflowStep(res.nextWorkflowStep);
 
       const assistantTurn: ChatTurn = {
@@ -228,6 +308,7 @@ export function VoiceAssistantPage() {
 
       if (res.extractedProduct) {
         setDraft((prev) => ({
+          ...prev,
           name: res.extractedProduct.name || prev.name,
           category: res.extractedProduct.category || prev.category,
           materialsSummary: res.extractedProduct.materialsSummary || prev.materialsSummary,
@@ -265,7 +346,6 @@ export function VoiceAssistantPage() {
       const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
       streamRef.current = stream;
 
-      // Real Web Audio API frequency visualizer (never simulated)
       const audioCtx = new AudioContext();
       const source = audioCtx.createMediaStreamSource(stream);
       const analyser = audioCtx.createAnalyser();
@@ -283,7 +363,6 @@ export function VoiceAssistantPage() {
       };
       updateWaveform();
 
-      // Browser SpeechRecognition for live partial captions where supported
       const SpeechRec =
         (window as unknown as { SpeechRecognition?: new () => unknown; webkitSpeechRecognition?: new () => unknown })
           .SpeechRecognition ||
@@ -412,7 +491,8 @@ export function VoiceAssistantPage() {
         businessId: activeBusinessId,
         body: JSON.stringify({
           name: draft.name,
-          category: draft.category,
+          category: draft.category || 'Handicraft',
+          unit: draft.unit || 'piece',
           description: draft.description,
           productionMethod: draft.productionMethod,
           craftsmanshipNotes: draft.craftsmanshipNotes,
@@ -420,6 +500,7 @@ export function VoiceAssistantPage() {
           unitCost,
           sellingPrice: draft.suggestedSellingPrice || Math.round(unitCost * 1.4),
           stockQuantity: draft.batchQuantity,
+          minimumStockLevel: 5,
           status: 'active',
           createdViaVoice: true,
         }),
@@ -433,12 +514,16 @@ export function VoiceAssistantPage() {
 
   const handleDeleteTranscript = async (id: string) => {
     if (!session || !activeBusinessId) return;
-    await apiFetch(`/api/assistant/transcripts/${id}`, {
-      method: 'DELETE',
-      accessToken: session.access_token,
-      businessId: activeBusinessId,
-    });
-    await refreshWorkspace();
+    try {
+      await apiFetch(`/api/assistant/transcripts/${id}`, {
+        method: 'DELETE',
+        accessToken: session.access_token,
+        businessId: activeBusinessId,
+      });
+      await refreshWorkspace();
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Failed to delete transcript');
+    }
   };
 
   const stateLabels: Record<AssistantState, string> = {
@@ -465,18 +550,24 @@ export function VoiceAssistantPage() {
         title="VoiceFirst AI Business Assistant"
         subtitle="Speak naturally in Tamil, English, Hindi, Telugu, Malayalam, or Kannada. One clear question at a time."
         action={
-          <select
-            aria-label="Assistant language"
-            value={language}
-            onChange={(e) => setLanguage(e.target.value as LanguageCode)}
-            className="border-2 border-[#171717] bg-white px-3 py-2 text-xs font-bold"
-          >
-            {LANG_OPTIONS.map((l) => (
-              <option key={l.code} value={l.code}>
-                {l.label}
-              </option>
-            ))}
-          </select>
+          <div className="flex flex-wrap items-center gap-2">
+            <BrutalistButton type="button" size="sm" variant="secondary" onClick={startNewConversation}>
+              <Plus className="w-3.5 h-3.5" />
+              <span>New Session</span>
+            </BrutalistButton>
+            <select
+              aria-label="Assistant language"
+              value={language}
+              onChange={(e) => setLanguage(e.target.value as LanguageCode)}
+              className="border-2 border-[#171717] bg-white px-3 py-2 text-xs font-bold"
+            >
+              {LANG_OPTIONS.map((l) => (
+                <option key={l.code} value={l.code}>
+                  {l.label}
+                </option>
+              ))}
+            </select>
+          </div>
         }
       />
 
@@ -500,11 +591,18 @@ export function VoiceAssistantPage() {
         </span>
       </div>
 
+      {health && !health.integrations.geminiAi && (
+        <StatusNotice
+          tone="warning"
+          title="Gemini API key not configured."
+          message="This feature requires API configuration (GEMINI_API_KEY) for live AI voice transcription, conversational replies, and audio synthesis."
+        />
+      )}
       {errorMsg && <StatusNotice tone="error" title="Assistant Notice" message={errorMsg} />}
+      {ttsNotice && <StatusNotice tone="info" title="Voice Playback" message={ttsNotice} />}
       {saveFeedback && <StatusNotice tone="success" title="Product Saved" message={saveFeedback} />}
 
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
-        {/* Left: Voice Control + Live Conversation */}
         <div className="lg:col-span-7 space-y-6">
           <BrutalistPanel className="bg-white flex flex-col items-center text-center gap-5">
             <button
@@ -530,7 +628,6 @@ export function VoiceAssistantPage() {
               </p>
             </div>
 
-            {/* Live Audio Waveform Bars */}
             <div className="flex items-end justify-center gap-1 h-12 w-full max-w-xs" aria-hidden="true">
               {waveformBars.map((h, i) => (
                 <div
@@ -541,7 +638,6 @@ export function VoiceAssistantPage() {
               ))}
             </div>
 
-            {/* Voice Transport Controls */}
             <div className="flex flex-wrap items-center justify-center gap-2">
               {state === 'listening' && (
                 <BrutalistButton size="sm" variant="secondary" onClick={togglePause}>
@@ -579,7 +675,6 @@ export function VoiceAssistantPage() {
             )}
           </BrutalistPanel>
 
-          {/* Numeric Confirmation Box */}
           {pendingAmount !== null && (
             <StatusNotice
               tone="warning"
@@ -604,7 +699,6 @@ export function VoiceAssistantPage() {
             />
           )}
 
-          {/* Conversation History + Text Input */}
           <BrutalistPanel className="space-y-4">
             <h2 className="text-base font-bold">Conversation History</h2>
             <div className="space-y-3 max-h-[340px] overflow-y-auto pr-1">
@@ -645,7 +739,6 @@ export function VoiceAssistantPage() {
           </BrutalistPanel>
         </div>
 
-        {/* Right: Step 5 Confirm & Save Extracted Product Draft */}
         <div className="lg:col-span-5 space-y-6">
           <BrutalistPanel>
             <h2 className="text-lg font-bold text-[#171717]">Review &amp; Confirm Extracted Product</h2>
@@ -665,7 +758,7 @@ export function VoiceAssistantPage() {
                   className="w-full border-2 border-[#171717] px-3 py-2 text-sm"
                 />
               </div>
-              <div className="grid grid-cols-2 gap-3">
+              <div className="grid grid-cols-3 gap-2">
                 <div>
                   <label className="block text-xs font-bold mb-1">Category</label>
                   <input
@@ -683,6 +776,15 @@ export function VoiceAssistantPage() {
                     value={draft.batchQuantity}
                     onChange={(e) => setDraft({ ...draft, batchQuantity: Number(e.target.value) || 1 })}
                     className="w-full border-2 border-[#171717] px-3 py-2 text-sm font-mono tabular-nums"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-bold mb-1">Unit</label>
+                  <input
+                    type="text"
+                    value={draft.unit}
+                    onChange={(e) => setDraft({ ...draft, unit: e.target.value })}
+                    className="w-full border-2 border-[#171717] px-3 py-2 text-sm"
                   />
                 </div>
               </div>
@@ -781,7 +883,6 @@ export function VoiceAssistantPage() {
             </form>
           </BrutalistPanel>
 
-          {/* Stored Voice Transcripts Privacy Controls */}
           {(workspace?.voiceTranscripts?.length ?? 0) > 0 && (
             <BrutalistPanel>
               <h3 className="text-sm font-bold mb-2">Stored Voice Transcripts</h3>
@@ -796,7 +897,7 @@ export function VoiceAssistantPage() {
                       type="button"
                       onClick={() => void handleDeleteTranscript(vt.id)}
                       aria-label="Delete transcript"
-                      className="text-[#991B1B] p-1 hover:bg-[#FEE2E2] shrink-0"
+                      className="text-[#991B1B] p-1 hover:bg-[#FEE2E2] shrink-0 cursor-pointer"
                     >
                       <Trash2 className="w-3.5 h-3.5" />
                     </button>

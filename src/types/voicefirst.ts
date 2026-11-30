@@ -10,15 +10,35 @@ export interface IntegrationHealth {
     mapsProvider: boolean;
   };
   missingEnvVars: string[];
+  databaseDiagnostic?: {
+    tableExists: boolean;
+    missingColumns: string[];
+    errorCode?: string;
+    errorMessage?: string;
+  };
 }
 
 export interface ProductImageItem {
   id?: string;
   storageBucket?: string;
   storagePath?: string | null;
+  signedUrl?: string | null;
   localAssetUrl?: string | null;
   altText?: string | null;
   isPrimary?: boolean;
+}
+
+export interface ProductMaterialItem {
+  id: string;
+  productId: string;
+  materialName: string;
+  materialCategory?: string | null;
+  quantity: number;
+  unit: string;
+  costPerUnit: number;
+  totalCost: number;
+  supplierName?: string | null;
+  notes?: string | null;
 }
 
 export interface ProductItem {
@@ -27,6 +47,7 @@ export interface ProductItem {
   name: string;
   sku?: string | null;
   category: string;
+  unit?: string;
   description?: string | null;
   productionMethod?: string | null;
   craftsmanshipNotes?: string | null;
@@ -34,22 +55,30 @@ export interface ProductItem {
   unitCost: number;
   sellingPrice: number;
   stockQuantity: number;
+  minimumStockLevel?: number;
   estimatedProductionHours?: number | null;
   primarySupplierId?: string | null;
-  status: 'draft' | 'active' | 'archived' | 'needs_price_review';
+  status: 'active' | 'inactive' | 'archived';
+  needsPriceReview?: boolean;
   createdViaVoice?: boolean;
   isSampleData?: boolean;
   imageUrl?: string;
   images?: ProductImageItem[];
+  materials?: ProductMaterialItem[];
   updatedAt?: string;
 }
 
 export interface SupplierMaterialItem {
   id: string;
   materialName: string;
+  materialCategory?: string | null;
   unit: string;
   previousPrice: number | null;
   currentPrice: number;
+  minimumOrderQuantity?: number;
+  availableQuantity?: number | null;
+  leadTimeDays?: number | null;
+  isAvailable?: boolean;
   lastUpdatedAt: string;
 }
 
@@ -58,11 +87,14 @@ export interface SupplierItem {
   businessId: string;
   name: string;
   contactName?: string | null;
-  phone?: string | null;
+  phone: string;
   email?: string | null;
   city?: string | null;
   state?: string | null;
   address?: string | null;
+  gstNumber?: string | null;
+  paymentTerms?: string | null;
+  status?: 'active' | 'inactive' | 'blocked';
   latitude?: number | null;
   longitude?: number | null;
   notes?: string | null;
@@ -73,9 +105,11 @@ export interface SupplierItem {
 export interface InventoryItem {
   id: string;
   businessId: string;
+  productId?: string;
   materialName: string;
   unit: string;
   quantityAvailable: number;
+  quantityReserved?: number;
   minimumStockLevel: number;
   purchasePrice: number;
   supplierId?: string | null;
@@ -101,6 +135,7 @@ export interface PricingRecommendationItem {
 
 export interface SalesRecordItem {
   id: string;
+  saleNumber?: string;
   productId?: string | null;
   productName?: string;
   quantitySold: number;
@@ -109,7 +144,18 @@ export interface SalesRecordItem {
   estimatedCost: number;
   estimatedProfit: number;
   channel: string;
+  paymentStatus?: string;
   saleDate: string;
+}
+
+export interface ExpenseItem {
+  id: string;
+  category: string;
+  title: string;
+  amount: number;
+  expenseDate: string;
+  vendorName?: string | null;
+  paymentStatus: string;
 }
 
 export interface BusinessProfile {
@@ -121,12 +167,16 @@ export interface BusinessProfile {
   description?: string | null;
   city?: string | null;
   state?: string | null;
+  postalCode?: string | null;
   address?: string | null;
   latitude?: number | null;
   longitude?: number | null;
   locationConsent: boolean;
   phone?: string | null;
   email?: string | null;
+  website?: string | null;
+  gstRegistered?: boolean;
+  gstNumber?: string | null;
   currency: string;
   preferredLanguage: string;
   isSampleData?: boolean;
@@ -136,11 +186,14 @@ export interface MarketingItem {
   id: string;
   productId?: string | null;
   channel: string;
+  platform?: string | null;
   language: string;
   tone: string;
   length: string;
   title: string;
   content: string;
+  status?: string;
+  createdAt?: string;
 }
 
 export interface CatalogueItem {
@@ -149,12 +202,22 @@ export interface CatalogueItem {
   subtitle?: string | null;
   slug: string;
   styleVariant: 'brutalist_grid' | 'artisan_editorial' | 'compact_wholesale';
+  status?: 'draft' | 'published' | 'archived';
   isPublic: boolean;
   includeContactInfo: boolean;
   includeBusinessAddress: boolean;
   viewCount: number;
   productIds: string[];
   isSampleData?: boolean;
+}
+
+export interface StorageDocumentItem {
+  name: string;
+  storagePath: string;
+  signedUrl?: string;
+  sizeBytes?: number;
+  mimeType?: string;
+  createdAt?: string;
 }
 
 export interface WorkspacePayload {
@@ -180,6 +243,7 @@ export interface WorkspacePayload {
     batchQuantity: number;
     rawMaterialCost: number;
     labourCost: number;
+    electricityCost?: number;
     packagingCost: number;
     transportationCost: number;
     otherExpenses: number;
@@ -189,9 +253,11 @@ export interface WorkspacePayload {
   }>;
   recommendations: PricingRecommendationItem[];
   sales: SalesRecordItem[];
+  expenses?: ExpenseItem[];
   notifications?: Array<{
     id: string;
     type: string;
+    priority?: string;
     title: string;
     message: string;
     isRead: boolean;
@@ -203,6 +269,7 @@ export interface WorkspacePayload {
     title: string;
     language: string;
     workflowStep: string;
+    extractedDraft?: Record<string, unknown> | null;
     messages: Array<{
       id: string;
       role: 'user' | 'assistant' | 'system';

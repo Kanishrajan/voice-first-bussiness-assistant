@@ -15,6 +15,13 @@
       "when": 1795762146188,
       "tag": "0001_rls_and_storage",
       "breakpoints": true
+    },
+    {
+      "idx": 2,
+      "version": "7",
+      "when": 1795848546000,
+      "tag": "0002_ensure_profiles_schema",
+      "breakpoints": true
     }
   ]
 }

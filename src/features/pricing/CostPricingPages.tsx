@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { CheckCircle2 } from 'lucide-react';
 import { AppShell } from '../../components/layout/AppShell';
 import {
@@ -13,10 +13,12 @@ import { apiFetch, formatINR } from '../../lib/api/client';
 export function CostAnalysisPage() {
   const { session, activeBusinessId, workspace, refreshWorkspace } = useAuth();
   const products = workspace?.products ?? [];
+  const costRecords = workspace?.costRecords ?? [];
   const [productId, setProductId] = useState(products[0]?.id || '');
   const [batchQuantity, setBatchQuantity] = useState(10);
   const [rawMaterialCost, setRawMaterialCost] = useState(5500);
   const [labourCost, setLabourCost] = useState(2200);
+  const [electricityCost, setElectricityCost] = useState(150);
   const [packagingCost, setPackagingCost] = useState(500);
   const [transportationCost, setTransportationCost] = useState(400);
   const [otherExpenses, setOtherExpenses] = useState(200);
@@ -25,10 +27,21 @@ export function CostAnalysisPage() {
   const [targetMarginPercent, setTargetMarginPercent] = useState(35);
   const [feedback, setFeedback] = useState<{ tone: 'success' | 'error'; msg: string } | null>(null);
 
+  useEffect(() => {
+    if (!productId && products.length > 0) {
+      setProductId(products[0].id);
+    }
+  }, [products, productId]);
+
   const calc = useMemo(() => {
     const qty = Math.max(1, batchQuantity);
     const totalBatchCost =
-      rawMaterialCost + labourCost + packagingCost + transportationCost + otherExpenses;
+      rawMaterialCost +
+      labourCost +
+      electricityCost +
+      packagingCost +
+      transportationCost +
+      otherExpenses;
     const unitCost = totalBatchCost / qty;
     const suggestedSelling =
       method === 'markup'
@@ -49,6 +62,7 @@ export function CostAnalysisPage() {
     batchQuantity,
     rawMaterialCost,
     labourCost,
+    electricityCost,
     packagingCost,
     transportationCost,
     otherExpenses,
@@ -78,6 +92,7 @@ export function CostAnalysisPage() {
           batchQuantity,
           rawMaterialCost,
           labourCost,
+          electricityCost,
           packagingCost,
           transportationCost,
           otherExpenses,
@@ -100,7 +115,7 @@ export function CostAnalysisPage() {
     <AppShell>
       <SectionHeader
         title="Cost & Profit Intelligence"
-        subtitle="Calculate exact INR unit production cost across materials, labour, packaging, and transport."
+        subtitle="Calculate exact INR unit production cost across materials, labour, electricity, packaging, and transport."
       />
 
       {feedback && (
@@ -160,6 +175,16 @@ export function CostAnalysisPage() {
                 />
               </div>
               <div>
+                <label className="block text-xs font-bold mb-1">Electricity / Fuel (₹)</label>
+                <input
+                  type="number"
+                  min={0}
+                  value={electricityCost}
+                  onChange={(e) => setElectricityCost(Number(e.target.value) || 0)}
+                  className="w-full border-2 border-[#171717] px-3 py-2 text-sm font-mono tabular-nums"
+                />
+              </div>
+              <div>
                 <label className="block text-xs font-bold mb-1">Packaging (₹)</label>
                 <input
                   type="number"
@@ -180,7 +205,7 @@ export function CostAnalysisPage() {
                 />
               </div>
               <div>
-                <label className="block text-xs font-bold mb-1">Electricity &amp; Other (₹)</label>
+                <label className="block text-xs font-bold mb-1">Other Overhead (₹)</label>
                 <input
                   type="number"
                   min={0}
@@ -279,6 +304,43 @@ export function CostAnalysisPage() {
           </p>
         </BrutalistPanel>
       </div>
+
+      {costRecords.length > 0 && (
+        <BrutalistPanel className="overflow-x-auto p-0">
+          <div className="p-4 border-b-2 border-[#171717] bg-[#F8F7F2]">
+            <h2 className="text-base font-bold">Recent Saved Cost Records</h2>
+          </div>
+          <table className="w-full text-left border-collapse text-xs">
+            <thead>
+              <tr className="border-b border-[#171717]/25 bg-[#F8F7F2]">
+                <th className="py-2.5 px-4 font-bold">Product</th>
+                <th className="py-2.5 px-4 font-bold text-right">Batch Qty</th>
+                <th className="py-2.5 px-4 font-bold text-right">Materials</th>
+                <th className="py-2.5 px-4 font-bold text-right">Labour</th>
+                <th className="py-2.5 px-4 font-bold text-right">Total Batch</th>
+                <th className="py-2.5 px-4 font-bold text-right">Unit Cost</th>
+              </tr>
+            </thead>
+            <tbody>
+              {costRecords.slice(0, 10).map((c) => {
+                const p = products.find((prod) => prod.id === c.productId);
+                return (
+                  <tr key={c.id} className="border-b border-[#171717]/15">
+                    <td className="py-2.5 px-4 font-semibold">{p?.name || 'Product'}</td>
+                    <td className="py-2.5 px-4 text-right font-mono">{c.batchQuantity}</td>
+                    <td className="py-2.5 px-4 text-right font-mono">{formatINR(c.rawMaterialCost)}</td>
+                    <td className="py-2.5 px-4 text-right font-mono">{formatINR(c.labourCost)}</td>
+                    <td className="py-2.5 px-4 text-right font-mono">{formatINR(c.totalBatchCost)}</td>
+                    <td className="py-2.5 px-4 text-right font-mono font-bold text-[#252A52]">
+                      {formatINR(c.unitCost)}
+                    </td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+        </BrutalistPanel>
+      )}
     </AppShell>
   );
 }

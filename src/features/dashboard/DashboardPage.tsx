@@ -17,7 +17,7 @@ import {
   XAxis,
   YAxis,
 } from 'recharts';
-import { ArrowUpRight, Mic, Plus, RefreshCw } from 'lucide-react';
+import { ArrowUpRight, Bell, Check, Mic, Plus, RefreshCw } from 'lucide-react';
 import { AppShell } from '../../components/layout/AppShell';
 import {
   BrutalistButton,
@@ -28,13 +28,20 @@ import {
   StatusNotice,
 } from '../../components/ui/BrutalistUI';
 import { useAuth } from '../../lib/auth/AuthContext';
-import { formatINR } from '../../lib/api/client';
+import { apiFetch, formatINR } from '../../lib/api/client';
 
 const CHART_COLORS = ['#252A52', '#B65C3B', '#536B4E', '#171717', '#7A6F5D'];
 
 export function DashboardPage() {
-  const { session, demoMode, workspace, workspaceLoading, workspaceError, refreshWorkspace } =
-    useAuth();
+  const {
+    session,
+    activeBusinessId,
+    demoMode,
+    workspace,
+    workspaceLoading,
+    workspaceError,
+    refreshWorkspace,
+  } = useAuth();
   const navigate = useNavigate();
   const [dateRange, setDateRange] = useState<'7d' | '30d' | '90d' | 'all'>('30d');
 
@@ -43,6 +50,7 @@ export function DashboardPage() {
   const sales = workspace?.sales ?? [];
   const suppliers = workspace?.suppliers ?? [];
   const recommendations = workspace?.recommendations ?? [];
+  const unreadNotifications = (workspace?.notifications ?? []).filter((n) => !n.isRead);
 
   const filteredSales = useMemo(() => {
     if (dateRange === 'all') return sales;
@@ -120,10 +128,20 @@ export function DashboardPage() {
     return rows;
   }, [suppliers]);
 
-  const pendingReviews = products.filter((p) => p.status === 'needs_price_review');
+  const pendingReviews = products.filter((p) => p.needsPriceReview);
   const needsBusinessOnboarding = Boolean(
     session && !demoMode && !workspaceLoading && !workspace?.business,
   );
+
+  const handleMarkNotificationRead = async (id: string) => {
+    if (!session || !activeBusinessId) return;
+    await apiFetch(`/api/notifications/${id}/read`, {
+      method: 'PATCH',
+      accessToken: session.access_token,
+      businessId: activeBusinessId,
+    });
+    await refreshWorkspace();
+  };
 
   return (
     <AppShell>
@@ -162,6 +180,49 @@ export function DashboardPage() {
         <StatusNotice tone="error" title="Workspace Error" message={workspaceError} />
       )}
 
+      {unreadNotifications.length > 0 && (
+        <BrutalistPanel className="bg-[#FDF4EC] space-y-2">
+          <div className="flex items-center gap-2 text-sm font-bold text-[#B65C3B]">
+            <Bell className="w-4 h-4" />
+            <span>Workspace Alerts ({unreadNotifications.length})</span>
+          </div>
+          <div className="space-y-2">
+            {unreadNotifications.slice(0, 4).map((n) => (
+              <div
+                key={n.id}
+                className="flex flex-wrap items-center justify-between gap-2 border-t border-[#171717]/15 pt-2 text-xs"
+              >
+                <div>
+                  <span className="font-bold text-[#171717]">{n.title}: </span>
+                  <span className="text-[#40403C]">{n.message}</span>
+                </div>
+                <div className="flex items-center gap-2">
+                  {n.actionUrl && (
+                    <button
+                      type="button"
+                      onClick={() => navigate(n.actionUrl!)}
+                      className="font-bold underline text-[#252A52] cursor-pointer"
+                    >
+                      Open
+                    </button>
+                  )}
+                  {session && (
+                    <button
+                      type="button"
+                      onClick={() => void handleMarkNotificationRead(n.id)}
+                      className="inline-flex items-center gap-1 border border-[#171717] bg-white px-2 py-0.5 font-semibold cursor-pointer hover:bg-[#EEECE5]"
+                    >
+                      <Check className="w-3 h-3" />
+                      <span>Dismiss</span>
+                    </button>
+                  )}
+                </div>
+              </div>
+            ))}
+          </div>
+        </BrutalistPanel>
+      )}
+
       {workspaceLoading ? (
         <SkeletonRows count={6} />
       ) : needsBusinessOnboarding ? (
@@ -198,7 +259,6 @@ export function DashboardPage() {
         />
       ) : (
         <>
-          {/* 6 KPI Summary Cards */}
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-6 gap-4">
             <BrutalistPanel className="p-4">
               <p className="text-xs font-semibold text-[#4A4A45]">Total Products</p>
@@ -231,7 +291,7 @@ export function DashboardPage() {
               </p>
             </BrutalistPanel>
             <BrutalistPanel className="p-4">
-              <p className="text-xs font-semibold text-[#4A4A45]">Low-Stock Materials</p>
+              <p className="text-xs font-semibold text-[#4A4A45]">Low-Stock Items</p>
               <p
                 className={`font-mono tabular-nums text-2xl font-bold mt-1 ${
                   metrics.lowStockCount > 0 ? 'text-[#B65C3B]' : 'text-[#536B4E]'
@@ -242,7 +302,6 @@ export function DashboardPage() {
             </BrutalistPanel>
           </div>
 
-          {/* 6 Interactive Recharts Visualizations */}
           <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
             <BrutalistPanel>
               <h2 className="text-base font-bold text-[#171717] mb-4">
@@ -366,7 +425,6 @@ export function DashboardPage() {
             </BrutalistPanel>
           </div>
 
-          {/* Operational Action Grids */}
           <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
             <BrutalistPanel>
               <h3 className="text-base font-bold mb-3">Latest AI &amp; Pricing Recommendations</h3>

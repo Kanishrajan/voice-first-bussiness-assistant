@@ -1,25 +1,32 @@
 import { Router } from 'express';
-import { and, eq } from 'drizzle-orm';
+import { and, desc, eq, inArray } from 'drizzle-orm';
 import crypto from 'node:crypto';
 import { getDb, getMissingDatabaseEnvVars, isDatabaseConfigured } from '../../db/index.ts';
 import {
+  aiGenerations,
   businesses,
   businessMembers,
-  catalogueProducts,
+  businessSettings,
+  catalogueItems,
   catalogues,
+  catalogueViews,
   conversationMessages,
   conversations,
-  costRecords,
+  costHistory,
   inventory,
-  marketingContents,
-  materialPrices,
+  marketingContent,
   notifications,
-  pricingRecommendations,
+  pricingRules,
+  productCosts,
   productImages,
+  productMaterials,
   products,
   profiles,
-  salesRecords,
-  supplierMaterials,
+  saleItems,
+  sales,
+  stockMovements,
+  supplierPriceHistory,
+  supplierProducts,
   suppliers,
   voiceTranscripts,
 } from '../../db/schema.ts';
@@ -62,15 +69,23 @@ import {
   processVoiceBusinessTurn,
   transcribeAudioBuffer,
 } from '../services/gemini.ts';
+import { verifyProfilesTableReady } from '../services/profileService.ts';
+import { formatSafeDatabaseLog, toPublicDatabaseErrorMessage } from '../utils/pgError.ts';
 import {
   approvePricingSchema,
   assistantTurnSchema,
   businessSchema,
   catalogueSchema,
   costCalculationSchema,
+  inventoryPatchSchema,
   inventorySchema,
   marketingGenerateSchema,
+  marketingPatchSchema,
+  productMaterialSchema,
   productSchema,
+  profilePatchSchema,
+  saleSchema,
+  supplierMaterialAddSchema,
   supplierPriceUpdateSchema,
   supplierSchema,
 } from '../../validators/schemas.ts';
@@ -88,27 +103,92 @@ export const apiRouter = Router();
 
 const aiRateLimit = rateLimit({ windowMs: 60_000, maxRequests: 25, keyPrefix: 'ai' });
 
-// 1. Health & Integration Diagnostics (never exposes secret values)
-apiRouter.get('/health', (_req, res) => {
+const UUID_REGEX =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+
+function isSafeBusinessStoragePath(businessId: string, storagePath: string): boolean {
+  if (!storagePath || storagePath.includes('..') || storagePath.includes('\\') || storagePath.includes('\0')) {
+    return false;
+  }
+  const safePathPattern = new RegExp(`^${businessId}/[a-zA-Z0-9._-]+$`);
+  return safePathPattern.test(storagePath);
+}
+
+function mapMarketingChannelToDb(channel: string): {
+  contentType: string;
+  platform: string | null;
+} {
+  switch (channel) {
+    case 'whatsapp':
+      return { contentType: 'whatsapp_message', platform: 'whatsapp' };
+    case 'instagram':
+      return { contentType: 'social_post', platform: 'instagram' };
+    case 'social_post':
+      return { contentType: 'social_post', platform: 'instagram' };
+    case 'ad_short':
+      return { contentType: 'advertisement', platform: null };
+    case 'description':
+      return { contentType: 'product_promotion', platform: 'website' };
+    case 'usp':
+      return { contentType: 'product_promotion', platform: null };
+    default:
+      return { contentType: 'general', platform: null };
+  }
+}
+
+function getPublicMapboxAccessToken(): string {
+  const token = (
+    process.env.NEXT_PUBLIC_MAPBOX_ACCESS_TOKEN ||
+    process.env.VITE_MAPBOX_ACCESS_TOKEN ||
+    process.env.MAPBOX_ACCESS_TOKEN ||
+    ''
+  ).trim();
+  // Never expose a Mapbox secret key (sk.*) to browser clients
+  if (!token || token.startsWith('sk.')) {
+    return '';
+  }
+  return token;
+}
+
+// 1. Health & Integration Diagnostics
+apiRouter.get('/health', async (_req, res) => {
   const missingSupabase = getMissingServerSupabaseEnvVars();
   const missingDb = getMissingDatabaseEnvVars();
   const missingGemini = getMissingGeminiEnvVars();
+
+  const dbProbe = isDatabaseConfigured()
+    ? await verifyProfilesTableReady()
+    : {
+        ready: false,
+        tableExists: false,
+        missingColumns: [],
+        errorMessage: 'DATABASE_URL is not configured.',
+      };
 
   res.json({
     ok: true,
     integrations: {
       supabaseBrowser: Boolean(getPublicSupabaseUrl() && getPublicSupabasePublishableKey()),
       supabaseServer: isServerSupabaseConfigured(),
-      database: isDatabaseConfigured(),
+      database: isDatabaseConfigured() && dbProbe.ready,
       geminiAi: missingGemini.length === 0,
-      mapsProvider: Boolean(process.env.MAPBOX_ACCESS_TOKEN || process.env.GOOGLE_MAPS_API_KEY),
+      mapsProvider: Boolean(getPublicMapboxAccessToken()),
     },
     missingEnvVars: Array.from(new Set([...missingSupabase, ...missingDb, ...missingGemini])),
+    databaseDiagnostic: dbProbe.ready
+      ? undefined
+      : {
+          tableExists: dbProbe.tableExists,
+          missingColumns: dbProbe.missingColumns,
+          errorCode: dbProbe.errorCode,
+          errorMessage: dbProbe.errorMessage,
+        },
   });
 });
 
-// 2. Public Supabase Config (strictly public URL + publishable key + public app URL only)
+// 2. Public Client Config (strictly public URL + publishable key + public app URL + public Mapbox pk.* token)
 apiRouter.get('/public-config', (_req, res) => {
+  const mapboxAccessToken = getPublicMapboxAccessToken();
   res.json({
     supabaseUrl: getPublicSupabaseUrl(),
     supabasePublishableKey: getPublicSupabasePublishableKey(),
@@ -117,7 +197,8 @@ apiRouter.get('/public-config', (_req, res) => {
       process.env.NEXT_PUBLIC_SITE_URL ||
       process.env.APP_URL ||
       '',
-    mapsConfigured: Boolean(process.env.MAPBOX_ACCESS_TOKEN || process.env.GOOGLE_MAPS_API_KEY),
+    mapsConfigured: Boolean(mapboxAccessToken),
+    mapboxAccessToken,
   });
 });
 
@@ -138,28 +219,35 @@ apiRouter.get('/demo/workspace', (_req, res) => {
 });
 
 // 4. Public Catalogue Share Endpoint (privacy-safe)
+function buildSamplePublicCataloguePayload() {
+  return {
+    isSampleData: true,
+    catalogue: {
+      title: 'Madurai Heritage Collection 2026 (Sample)',
+      subtitle: 'Hand-cast brass lamps, Sungudi cotton sarees, and Vilachery terracotta',
+      slug: 'madurai-handcraft-sample-2026',
+      styleVariant: 'brutalist_grid',
+      includeContactInfo: true,
+      includeBusinessAddress: false,
+      showPrices: true,
+    },
+    business: {
+      name: DEMO_BUSINESS.name,
+      category: DEMO_BUSINESS.category,
+      city: DEMO_BUSINESS.city,
+      state: DEMO_BUSINESS.state,
+      phone: DEMO_BUSINESS.phone,
+      email: DEMO_BUSINESS.email,
+      address: null,
+    },
+    products: DEMO_PRODUCTS,
+  };
+}
+
 apiRouter.get('/public/catalogues/:slug', async (req, res) => {
   if (!isDatabaseConfigured()) {
     if (req.params.slug === 'madurai-handcraft-sample-2026') {
-      return res.json({
-        isSampleData: true,
-        catalogue: {
-          title: 'Madurai Heritage Collection 2026 (Sample)',
-          subtitle: 'Hand-cast brass lamps, Sungudi cotton sarees, and Vilachery terracotta',
-          slug: 'madurai-handcraft-sample-2026',
-          styleVariant: 'brutalist_grid',
-          includeContactInfo: true,
-          includeBusinessAddress: false,
-        },
-        business: {
-          name: DEMO_BUSINESS.name,
-          city: DEMO_BUSINESS.city,
-          state: DEMO_BUSINESS.state,
-          phone: DEMO_BUSINESS.phone,
-          email: DEMO_BUSINESS.email,
-        },
-        products: DEMO_PRODUCTS,
-      });
+      return res.json(buildSamplePublicCataloguePayload());
     }
     return res.status(503).json({
       error: 'Database not configured.',
@@ -176,6 +264,9 @@ apiRouter.get('/public/catalogues/:slug', async (req, res) => {
       .limit(1);
 
     if (!cat) {
+      if (req.params.slug === 'madurai-handcraft-sample-2026') {
+        return res.json(buildSamplePublicCataloguePayload());
+      }
       return res.status(404).json({ error: 'Catalogue not found or is set to private.' });
     }
 
@@ -186,30 +277,52 @@ apiRouter.get('/public/catalogues/:slug', async (req, res) => {
 
     const links = await db
       .select()
-      .from(catalogueProducts)
-      .where(eq(catalogueProducts.catalogueId, cat.id));
+      .from(catalogueItems)
+      .where(and(eq(catalogueItems.catalogueId, cat.id), eq(catalogueItems.isVisible, true)));
 
     const allBizProducts = await getBusinessProducts(cat.businessId);
-    const linkedProducts = allBizProducts.filter((p) =>
-      links.some((l) => l.productId === p.id),
-    );
+    const linkedProducts = links
+      .sort((a, b) => a.displayOrder - b.displayOrder)
+      .map((l) => allBizProducts.find((p) => p.id === l.productId))
+      .filter((p): p is NonNullable<typeof p> => Boolean(p));
 
-    await db
-      .update(catalogues)
-      .set({ viewCount: cat.viewCount + 1 })
-      .where(eq(catalogues.id, cat.id));
+    await db.transaction(async (tx) => {
+      await tx
+        .update(catalogues)
+        .set({ viewCount: cat.viewCount + 1, updatedAt: new Date() })
+        .where(eq(catalogues.id, cat.id));
+
+      await tx.insert(catalogueViews).values({
+        catalogueId: cat.id,
+        source: typeof req.query.source === 'string' ? req.query.source : 'direct_link',
+        referrerUrl: req.get('referer')?.slice(0, 500) ?? null,
+        pagesViewed: 1,
+      });
+    });
+
+    const theme = (cat.themeSettings ?? {}) as Record<string, unknown>;
+    const includeBusinessAddress = Boolean(theme.includeBusinessAddress);
 
     return res.json({
-      isSampleData: cat.isSampleData,
-      catalogue: cat,
+      isSampleData: false,
+      catalogue: {
+        id: cat.id,
+        title: cat.title,
+        subtitle: cat.description,
+        slug: cat.slug,
+        styleVariant: (theme.styleVariant as string) || 'brutalist_grid',
+        includeContactInfo: cat.showBusinessContact,
+        includeBusinessAddress,
+        showPrices: cat.showPrices,
+      },
       business: {
         name: biz.name,
         category: biz.category,
         city: biz.city,
         state: biz.state,
-        phone: cat.includeContactInfo ? biz.phone : null,
-        email: cat.includeContactInfo ? biz.email : null,
-        address: cat.includeBusinessAddress && biz.locationConsent ? biz.address : null,
+        phone: cat.showBusinessContact ? biz.phone : null,
+        email: cat.showBusinessContact ? biz.email : null,
+        address: includeBusinessAddress && biz.locationConsent ? biz.address : null,
       },
       products: linkedProducts.map((p) => ({
         id: p.id,
@@ -217,12 +330,14 @@ apiRouter.get('/public/catalogues/:slug', async (req, res) => {
         category: p.category,
         description: p.description,
         materialsSummary: p.materialsSummary,
-        sellingPrice: p.sellingPrice,
+        sellingPrice: cat.showPrices ? p.sellingPrice : 0,
+        imageUrl: p.imageUrl,
         images: p.images,
       })),
     });
   } catch (err) {
-    return res.status(500).json({ error: err instanceof Error ? err.message : 'Server error' });
+    formatSafeDatabaseLog('GET /api/public/catalogues/:slug', err);
+    return res.status(500).json({ error: toPublicDatabaseErrorMessage(err) });
   }
 });
 
@@ -245,6 +360,7 @@ apiRouter.get('/me', requireAuth, async (req, res) => {
         id: ctx.userId,
         email: ctx.email,
         fullName: profile?.fullName || ctx.fullName,
+        phone: profile?.phone || '',
         preferredLanguage: profile?.preferredLanguage || 'ta-en',
         onboardingCompleted: profile?.onboardingCompleted ?? false,
         voiceConsentGiven: profile?.voiceConsentGiven ?? false,
@@ -254,24 +370,29 @@ apiRouter.get('/me', requireAuth, async (req, res) => {
       role: ctx.role,
     });
   } catch (err) {
-    return res.status(500).json({ error: err instanceof Error ? err.message : 'Failed to load profile' });
+    formatSafeDatabaseLog('GET /api/me', err);
+    return res.status(500).json({ error: toPublicDatabaseErrorMessage(err) });
   }
 });
 
 apiRouter.patch('/me/profile', requireAuth, async (req, res) => {
+  const parsed = profilePatchSchema.safeParse(req.body);
+  if (!parsed.success) {
+    return res.status(400).json({ error: parsed.error.issues[0]?.message || 'Invalid profile update' });
+  }
   try {
     const ctx = req.authContext!;
     const db = getDb();
-    const { fullName, phone, preferredLanguage, onboardingCompleted, voiceConsentGiven } = req.body ?? {};
+    const d = parsed.data;
 
     const updatePayload: Record<string, unknown> = { updatedAt: new Date() };
-    if (typeof fullName === 'string') updatePayload.fullName = fullName.trim().slice(0, 120);
-    if (typeof phone === 'string') updatePayload.phone = phone.trim().slice(0, 30);
-    if (typeof preferredLanguage === 'string') updatePayload.preferredLanguage = preferredLanguage;
-    if (typeof onboardingCompleted === 'boolean') updatePayload.onboardingCompleted = onboardingCompleted;
-    if (typeof voiceConsentGiven === 'boolean') {
-      updatePayload.voiceConsentGiven = voiceConsentGiven;
-      if (voiceConsentGiven) updatePayload.voiceConsentAt = new Date();
+    if (d.fullName !== undefined) updatePayload.fullName = d.fullName;
+    if (d.phone !== undefined) updatePayload.phone = d.phone;
+    if (d.preferredLanguage !== undefined) updatePayload.preferredLanguage = d.preferredLanguage;
+    if (d.onboardingCompleted !== undefined) updatePayload.onboardingCompleted = d.onboardingCompleted;
+    if (d.voiceConsentGiven !== undefined) {
+      updatePayload.voiceConsentGiven = d.voiceConsentGiven;
+      if (d.voiceConsentGiven) updatePayload.voiceConsentAt = new Date();
     }
 
     const [updated] = await db
@@ -282,7 +403,8 @@ apiRouter.patch('/me/profile', requireAuth, async (req, res) => {
 
     return res.json({ profile: updated });
   } catch (err) {
-    return res.status(500).json({ error: err instanceof Error ? err.message : 'Failed to update profile' });
+    formatSafeDatabaseLog('PATCH /api/me/profile', err);
+    return res.status(500).json({ error: toPublicDatabaseErrorMessage(err) });
   }
 });
 
@@ -297,58 +419,83 @@ apiRouter.post('/businesses', requireAuth, async (req, res) => {
     const db = getDb();
     const data = parsed.data;
 
-    const [created] = await db
-      .insert(businesses)
-      .values({
-        ownerId: ctx.userId,
-        name: data.name,
-        businessType: data.businessType,
-        category: data.category,
-        description: data.description ?? null,
-        city: data.city ?? null,
-        state: data.state ?? 'Tamil Nadu',
-        address: data.locationConsent ? (data.address ?? null) : null,
-        latitude: data.locationConsent && data.latitude != null ? String(data.latitude) : null,
-        longitude: data.locationConsent && data.longitude != null ? String(data.longitude) : null,
-        locationConsent: data.locationConsent,
-        phone: data.phone ?? null,
-        email: data.email || null,
-        preferredLanguage: data.preferredLanguage,
-        isSampleData: false,
-      })
-      .returning();
+    const createdId = await db.transaction(async (tx) => {
+      const [created] = await tx
+        .insert(businesses)
+        .values({
+          ownerId: ctx.userId,
+          businessName: data.name,
+          businessType: data.businessType,
+          description: data.description ?? null,
+          city: data.city ?? null,
+          state: data.state ?? 'Tamil Nadu',
+          postalCode: data.postalCode ?? null,
+          addressLine: data.locationConsent ? (data.address ?? null) : null,
+          phone: data.phone ?? null,
+          email: data.email || null,
+          website: data.website || null,
+          country: 'India',
+        })
+        .returning();
 
-    await db.insert(businessMembers).values({
-      businessId: created.id,
-      userId: ctx.userId,
-      role: 'owner',
-      invitedBy: ctx.userId,
+      await tx.insert(businessSettings).values({
+        businessId: created.id,
+        preferredLanguage: data.preferredLanguage,
+        currency: 'INR',
+        timezone: 'Asia/Kolkata',
+        gstRegistered: data.gstRegistered ?? false,
+        gstNumber: data.gstNumber ?? null,
+        notificationPreferences: {
+          workspaceMeta: {
+            category: data.category,
+            locationConsent: data.locationConsent,
+            latitude: data.locationConsent && data.latitude != null ? data.latitude : null,
+            longitude: data.locationConsent && data.longitude != null ? data.longitude : null,
+          },
+        },
+      });
+
+      await tx.insert(businessMembers).values({
+        businessId: created.id,
+        userId: ctx.userId,
+        role: 'owner',
+        invitationStatus: 'active',
+      });
+
+      await tx
+        .update(profiles)
+        .set({
+          onboardingCompleted: true,
+          preferredLanguage: data.preferredLanguage,
+          updatedAt: new Date(),
+        })
+        .where(eq(profiles.id, ctx.userId));
+
+      return created.id;
     });
 
-    await db
-      .update(profiles)
-      .set({ onboardingCompleted: true, preferredLanguage: data.preferredLanguage, updatedAt: new Date() })
-      .where(eq(profiles.id, ctx.userId));
-
     await logAudit({
-      businessId: created.id,
+      businessId: createdId,
       userId: ctx.userId,
-      action: 'CREATE_BUSINESS',
+      action: 'create',
       entityType: 'business',
-      entityId: created.id,
+      entityId: createdId,
+      description: 'Created business workspace during onboarding',
       ipAddress: req.ip,
     });
 
-    return res.status(201).json({ business: created });
+    const hydrated = await getBusinessById(createdId);
+    return res.status(201).json({ business: hydrated });
   } catch (err) {
-    return res.status(500).json({ error: err instanceof Error ? err.message : 'Failed to create business' });
+    formatSafeDatabaseLog('POST /api/businesses', err);
+    return res.status(500).json({ error: toPublicDatabaseErrorMessage(err) });
   }
 });
 
 apiRouter.patch(
   '/business',
   requireAuth,
-  requireBusinessRole(['owner', 'manager', 'administrator']),
+  requireBusinessRole(['owner', 'manager']),
   async (req, res) => {
     const parsed = businessSchema.safeParse(req.body);
     if (!parsed.success) {
@@ -359,39 +506,79 @@ apiRouter.patch(
       const db = getDb();
       const data = parsed.data;
 
-      const [updated] = await db
-        .update(businesses)
-        .set({
-          name: data.name,
-          businessType: data.businessType,
-          category: data.category,
-          description: data.description ?? null,
-          city: data.city ?? null,
-          state: data.state ?? 'Tamil Nadu',
-          address: data.locationConsent ? (data.address ?? null) : null,
-          latitude: data.locationConsent && data.latitude != null ? String(data.latitude) : null,
-          longitude: data.locationConsent && data.longitude != null ? String(data.longitude) : null,
-          locationConsent: data.locationConsent,
-          phone: data.phone ?? null,
-          email: data.email || null,
-          preferredLanguage: data.preferredLanguage,
-          updatedAt: new Date(),
-        })
-        .where(eq(businesses.id, ctx.businessId!))
-        .returning();
+      await db.transaction(async (tx) => {
+        await tx
+          .update(businesses)
+          .set({
+            businessName: data.name,
+            businessType: data.businessType,
+            description: data.description ?? null,
+            city: data.city ?? null,
+            state: data.state ?? 'Tamil Nadu',
+            postalCode: data.postalCode ?? null,
+            addressLine: data.locationConsent ? (data.address ?? null) : null,
+            phone: data.phone ?? null,
+            email: data.email || null,
+            website: data.website || null,
+            updatedAt: new Date(),
+          })
+          .where(eq(businesses.id, ctx.businessId!));
+
+        const [existingSettings] = await tx
+          .select()
+          .from(businessSettings)
+          .where(eq(businessSettings.businessId, ctx.businessId!))
+          .limit(1);
+
+        const nextPrefs = {
+          ...((existingSettings?.notificationPreferences ?? {}) as Record<string, unknown>),
+          workspaceMeta: {
+            category: data.category,
+            locationConsent: data.locationConsent,
+            latitude: data.locationConsent && data.latitude != null ? data.latitude : null,
+            longitude: data.locationConsent && data.longitude != null ? data.longitude : null,
+          },
+        };
+
+        if (existingSettings) {
+          await tx
+            .update(businessSettings)
+            .set({
+              preferredLanguage: data.preferredLanguage,
+              gstRegistered: data.gstRegistered ?? false,
+              gstNumber: data.gstNumber ?? null,
+              notificationPreferences: nextPrefs,
+              updatedAt: new Date(),
+            })
+            .where(eq(businessSettings.businessId, ctx.businessId!));
+        } else {
+          await tx.insert(businessSettings).values({
+            businessId: ctx.businessId!,
+            preferredLanguage: data.preferredLanguage,
+            currency: 'INR',
+            timezone: 'Asia/Kolkata',
+            gstRegistered: data.gstRegistered ?? false,
+            gstNumber: data.gstNumber ?? null,
+            notificationPreferences: nextPrefs,
+          });
+        }
+      });
 
       await logAudit({
         businessId: ctx.businessId,
         userId: ctx.userId,
-        action: 'UPDATE_BUSINESS',
+        action: 'update',
         entityType: 'business',
         entityId: ctx.businessId,
+        description: 'Updated business profile & settings',
         ipAddress: req.ip,
       });
 
+      const updated = await getBusinessById(ctx.businessId!);
       return res.json({ business: updated });
     } catch (err) {
-      return res.status(500).json({ error: err instanceof Error ? err.message : 'Update failed' });
+      formatSafeDatabaseLog('PATCH /api/business', err);
+      return res.status(500).json({ error: toPublicDatabaseErrorMessage(err) });
     }
   },
 );
@@ -400,7 +587,7 @@ apiRouter.patch(
 apiRouter.get(
   '/workspace',
   requireAuth,
-  requireBusinessRole(['owner', 'manager', 'staff', 'administrator']),
+  requireBusinessRole(['owner', 'manager', 'employee', 'staff']),
   async (req, res) => {
     try {
       const businessId = req.authContext!.businessId!;
@@ -427,7 +614,7 @@ apiRouter.get(
       ]);
 
       return res.json({
-        isSampleData: business?.isSampleData ?? false,
+        isSampleData: false,
         business,
         role: req.authContext!.role,
         products: productsList,
@@ -437,6 +624,7 @@ apiRouter.get(
         costRecords: costPricingBundle.costRecords,
         recommendations: costPricingBundle.recommendations,
         sales: salesBundle.sales,
+        expenses: salesBundle.expenses,
         notifications: salesBundle.notifications,
         conversations: conversationBundle.conversations,
         voiceTranscripts: conversationBundle.transcripts,
@@ -444,16 +632,17 @@ apiRouter.get(
         catalogues: cataloguesList,
       });
     } catch (err) {
-      return res.status(500).json({ error: err instanceof Error ? err.message : 'Workspace fetch failed' });
+      formatSafeDatabaseLog('GET /api/workspace', err);
+      return res.status(500).json({ error: toPublicDatabaseErrorMessage(err) });
     }
   },
 );
 
-// 7. Products CRUD (Business-Isolated)
+// 7. Products CRUD (Business-Isolated, Transactional)
 apiRouter.post(
   '/products',
   requireAuth,
-  requireBusinessRole(['owner', 'manager', 'staff', 'administrator']),
+  requireBusinessRole(['owner', 'manager', 'employee', 'staff']),
   async (req, res) => {
     const parsed = productSchema.safeParse(req.body);
     if (!parsed.success) {
@@ -464,48 +653,113 @@ apiRouter.post(
       const db = getDb();
       const d = parsed.data;
 
-      const [created] = await db
-        .insert(products)
-        .values({
-          businessId: ctx.businessId!,
-          name: d.name,
-          sku: d.sku ?? null,
-          category: d.category,
-          description: d.description ?? null,
-          productionMethod: d.productionMethod ?? null,
-          craftsmanshipNotes: d.craftsmanshipNotes ?? null,
-          materialsSummary: d.materialsSummary ?? null,
-          unitCost: String(d.unitCost),
-          sellingPrice: String(d.sellingPrice),
-          stockQuantity: d.stockQuantity,
-          estimatedProductionHours:
-            d.estimatedProductionHours != null ? String(d.estimatedProductionHours) : null,
-          primarySupplierId: d.primarySupplierId ?? null,
-          status: d.status,
-          createdViaVoice: d.createdViaVoice,
-          isSampleData: false,
-        })
-        .returning();
+      const created = await db.transaction(async (tx) => {
+        const [prod] = await tx
+          .insert(products)
+          .values({
+            businessId: ctx.businessId!,
+            name: d.name,
+            sku: d.sku?.trim() || null,
+            category: d.category,
+            unit: d.unit || 'piece',
+            description: d.description ?? null,
+            sellingPrice: String(d.sellingPrice),
+            status: d.status,
+          })
+          .returning();
+
+        // Store unit cost in product_costs
+        await tx.insert(productCosts).values({
+          productId: prod.id,
+          materialCost: String(d.unitCost),
+          productionQuantity: '1',
+          notes: d.productionMethod || d.craftsmanshipNotes || null,
+        });
+
+        // Create corresponding inventory record
+        await tx.insert(inventory).values({
+          productId: prod.id,
+          quantityAvailable: String(d.stockQuantity),
+          quantityReserved: '0',
+          minimumStockLevel: String(d.minimumStockLevel ?? 5),
+          unit: d.unit || 'piece',
+          lastRestockedAt: d.stockQuantity > 0 ? new Date() : null,
+        });
+
+        if (d.stockQuantity > 0) {
+          await tx.insert(stockMovements).values({
+            productId: prod.id,
+            movementType: 'production',
+            quantity: String(d.stockQuantity),
+            direction: 'in',
+            unitCost: String(d.unitCost),
+            notes: 'Initial stock on product creation',
+            performedBy: ctx.userId,
+          });
+        }
+
+        if (d.materialsSummary?.trim()) {
+          let supplierName: string | null = null;
+          if (d.primarySupplierId) {
+            const [sup] = await tx
+              .select({ supplierName: suppliers.supplierName })
+              .from(suppliers)
+              .where(
+                and(
+                  eq(suppliers.id, d.primarySupplierId),
+                  eq(suppliers.businessId, ctx.businessId!),
+                ),
+              )
+              .limit(1);
+            supplierName = sup?.supplierName ?? null;
+          }
+          await tx.insert(productMaterials).values({
+            productId: prod.id,
+            materialName: d.materialsSummary.trim().slice(0, 120),
+            quantity: '1',
+            unit: 'batch',
+            costPerUnit: String(d.unitCost),
+            supplierName,
+          });
+        }
+
+        if (d.stockQuantity <= (d.minimumStockLevel ?? 5)) {
+          await tx.insert(notifications).values({
+            businessId: ctx.businessId!,
+            title: `Low stock: ${prod.name}`,
+            message: `Stock (${d.stockQuantity} ${d.unit}) is at or below minimum threshold (${d.minimumStockLevel ?? 5}).`,
+            notificationType: d.stockQuantity === 0 ? 'out_of_stock' : 'low_stock',
+            referenceType: 'product',
+            referenceId: prod.id,
+            actionUrl: '/inventory',
+          });
+        }
+
+        return prod;
+      });
 
       await logAudit({
         businessId: ctx.businessId,
         userId: ctx.userId,
-        action: 'CREATE_PRODUCT',
+        action: 'create',
         entityType: 'product',
         entityId: created.id,
+        description: `Created product ${created.name}`,
         ipAddress: req.ip,
       });
 
       return res.status(201).json({
         product: {
           ...created,
-          unitCost: Number(created.unitCost),
+          unitCost: d.unitCost,
           sellingPrice: Number(created.sellingPrice),
+          stockQuantity: d.stockQuantity,
           images: [],
         },
       });
     } catch (err) {
-      return res.status(500).json({ error: err instanceof Error ? err.message : 'Failed to save product' });
+      formatSafeDatabaseLog('POST /api/products', err);
+      return res.status(500).json({ error: toPublicDatabaseErrorMessage(err) });
     }
   },
 );
@@ -513,8 +767,11 @@ apiRouter.post(
 apiRouter.patch(
   '/products/:id',
   requireAuth,
-  requireBusinessRole(['owner', 'manager', 'administrator']),
+  requireBusinessRole(['owner', 'manager']),
   async (req, res) => {
+    if (!UUID_REGEX.test(req.params.id)) {
+      return res.status(400).json({ error: 'Invalid product ID.' });
+    }
     const parsed = productSchema.partial().safeParse(req.body);
     if (!parsed.success) {
       return res.status(400).json({ error: parsed.error.issues[0]?.message || 'Invalid product update' });
@@ -529,35 +786,114 @@ apiRouter.patch(
 
       const db = getDb();
       const d = parsed.data;
-      const [updated] = await db
-        .update(products)
-        .set({
-          ...(d.name !== undefined ? { name: d.name } : {}),
-          ...(d.sku !== undefined ? { sku: d.sku } : {}),
-          ...(d.category !== undefined ? { category: d.category } : {}),
-          ...(d.description !== undefined ? { description: d.description } : {}),
-          ...(d.productionMethod !== undefined ? { productionMethod: d.productionMethod } : {}),
-          ...(d.craftsmanshipNotes !== undefined ? { craftsmanshipNotes: d.craftsmanshipNotes } : {}),
-          ...(d.materialsSummary !== undefined ? { materialsSummary: d.materialsSummary } : {}),
-          ...(d.unitCost !== undefined ? { unitCost: String(d.unitCost) } : {}),
-          ...(d.sellingPrice !== undefined ? { sellingPrice: String(d.sellingPrice) } : {}),
-          ...(d.stockQuantity !== undefined ? { stockQuantity: d.stockQuantity } : {}),
-          ...(d.status !== undefined ? { status: d.status } : {}),
-          updatedAt: new Date(),
-        })
-        .where(and(eq(products.id, req.params.id), eq(products.businessId, ctx.businessId!)))
-        .returning();
+
+      const updated = await db.transaction(async (tx) => {
+        const [row] = await tx
+          .update(products)
+          .set({
+            ...(d.name !== undefined ? { name: d.name } : {}),
+            ...(d.sku !== undefined ? { sku: d.sku?.trim() || null } : {}),
+            ...(d.category !== undefined ? { category: d.category } : {}),
+            ...(d.unit !== undefined ? { unit: d.unit } : {}),
+            ...(d.description !== undefined ? { description: d.description } : {}),
+            ...(d.sellingPrice !== undefined ? { sellingPrice: String(d.sellingPrice) } : {}),
+            ...(d.status !== undefined ? { status: d.status } : {}),
+            updatedAt: new Date(),
+          })
+          .where(and(eq(products.id, req.params.id), eq(products.businessId, ctx.businessId!)))
+          .returning();
+
+        if (d.unitCost !== undefined) {
+          const [latestCost] = await tx
+            .select()
+            .from(productCosts)
+            .where(eq(productCosts.productId, existing.id))
+            .orderBy(desc(productCosts.calculatedAt))
+            .limit(1);
+
+          const prevUnitCost = latestCost ? Number(latestCost.costPerUnit ?? 0) : null;
+          const [newCostRow] = await tx
+            .insert(productCosts)
+            .values({
+              productId: existing.id,
+              materialCost: String(d.unitCost),
+              productionQuantity: '1',
+              notes: d.productionMethod ?? latestCost?.notes ?? 'Updated via product editor',
+            })
+            .returning();
+
+          if (prevUnitCost !== null && prevUnitCost !== d.unitCost) {
+            const pct =
+              prevUnitCost > 0
+                ? Number((((d.unitCost - prevUnitCost) / prevUnitCost) * 100).toFixed(2))
+                : 0;
+            await tx.insert(costHistory).values({
+              productId: existing.id,
+              productCostId: newCostRow.id,
+              previousCost: String(prevUnitCost),
+              newCost: String(d.unitCost),
+              changePercentage: String(pct),
+              changeReason: 'Product unit cost updated',
+              recordedBy: ctx.userId,
+            });
+          }
+        }
+
+        if (d.stockQuantity !== undefined || d.minimumStockLevel !== undefined) {
+          const [inv] = await tx
+            .select()
+            .from(inventory)
+            .where(eq(inventory.productId, existing.id))
+            .limit(1);
+
+          if (inv) {
+            await tx
+              .update(inventory)
+              .set({
+                ...(d.stockQuantity !== undefined
+                  ? { quantityAvailable: String(d.stockQuantity) }
+                  : {}),
+                ...(d.minimumStockLevel !== undefined
+                  ? { minimumStockLevel: String(d.minimumStockLevel) }
+                  : {}),
+                lastUpdatedAt: new Date(),
+                updatedAt: new Date(),
+              })
+              .where(eq(inventory.id, inv.id));
+          } else {
+            await tx.insert(inventory).values({
+              productId: existing.id,
+              quantityAvailable: String(d.stockQuantity ?? 0),
+              minimumStockLevel: String(d.minimumStockLevel ?? 5),
+              unit: d.unit ?? existing.unit,
+            });
+          }
+        }
+
+        return row;
+      });
+
+      await logAudit({
+        businessId: ctx.businessId,
+        userId: ctx.userId,
+        action: 'update',
+        entityType: 'product',
+        entityId: updated.id,
+        description: `Updated product ${updated.name}`,
+        ipAddress: req.ip,
+      });
 
       return res.json({
         product: {
           ...updated,
-          unitCost: Number(updated.unitCost),
+          unitCost: d.unitCost ?? 0,
           sellingPrice: Number(updated.sellingPrice),
         },
       });
     } catch (err) {
       const status = (err as Error & { statusCode?: number }).statusCode || 500;
-      return res.status(status).json({ error: err instanceof Error ? err.message : 'Update failed' });
+      formatSafeDatabaseLog('PATCH /api/products/:id', err);
+      return res.status(status).json({ error: toPublicDatabaseErrorMessage(err) });
     }
   },
 );
@@ -565,8 +901,11 @@ apiRouter.patch(
 apiRouter.delete(
   '/products/:id',
   requireAuth,
-  requireBusinessRole(['owner', 'manager', 'administrator']),
+  requireBusinessRole(['owner', 'manager']),
   async (req, res) => {
+    if (!UUID_REGEX.test(req.params.id)) {
+      return res.status(400).json({ error: 'Invalid product ID.' });
+    }
     try {
       const ctx = req.authContext!;
       const existing = await getSingleProduct(ctx.businessId!, req.params.id);
@@ -583,15 +922,60 @@ apiRouter.delete(
       await logAudit({
         businessId: ctx.businessId,
         userId: ctx.userId,
-        action: 'DELETE_PRODUCT',
+        action: 'delete',
         entityType: 'product',
         entityId: req.params.id,
+        description: `Deleted product ${existing.name}`,
         ipAddress: req.ip,
       });
 
       return res.json({ deleted: true, id: req.params.id });
     } catch (err) {
-      return res.status(500).json({ error: err instanceof Error ? err.message : 'Delete failed' });
+      formatSafeDatabaseLog('DELETE /api/products/:id', err);
+      return res.status(500).json({ error: toPublicDatabaseErrorMessage(err) });
+    }
+  },
+);
+
+// Product Bill of Materials
+apiRouter.post(
+  '/products/:id/materials',
+  requireAuth,
+  requireBusinessRole(['owner', 'manager', 'employee', 'staff']),
+  async (req, res) => {
+    if (!UUID_REGEX.test(req.params.id)) {
+      return res.status(400).json({ error: 'Invalid product ID.' });
+    }
+    const parsed = productMaterialSchema.safeParse(req.body);
+    if (!parsed.success) {
+      return res.status(400).json({ error: parsed.error.issues[0]?.message || 'Invalid material data' });
+    }
+    try {
+      const ctx = req.authContext!;
+      const existing = await getSingleProduct(ctx.businessId!, req.params.id);
+      if (!existing) {
+        return res.status(404).json({ error: 'Product not found in your business workspace.' });
+      }
+      const db = getDb();
+      const d = parsed.data;
+      const [created] = await db
+        .insert(productMaterials)
+        .values({
+          productId: existing.id,
+          materialName: d.materialName,
+          materialCategory: d.materialCategory ?? null,
+          quantity: String(d.quantity),
+          unit: d.unit,
+          costPerUnit: String(d.costPerUnit),
+          supplierName: d.supplierName ?? null,
+          notes: d.notes ?? null,
+        })
+        .returning();
+
+      return res.status(201).json({ material: created });
+    } catch (err) {
+      formatSafeDatabaseLog('POST /api/products/:id/materials', err);
+      return res.status(500).json({ error: toPublicDatabaseErrorMessage(err) });
     }
   },
 );
@@ -600,7 +984,7 @@ apiRouter.delete(
 apiRouter.post(
   '/suppliers',
   requireAuth,
-  requireBusinessRole(['owner', 'manager', 'administrator']),
+  requireBusinessRole(['owner', 'manager']),
   async (req, res) => {
     const parsed = supplierSchema.safeParse(req.body);
     if (!parsed.success) {
@@ -611,39 +995,157 @@ apiRouter.post(
       const db = getDb();
       const d = parsed.data;
 
-      const [sup] = await db
-        .insert(suppliers)
-        .values({
-          businessId: ctx.businessId!,
-          name: d.name,
-          contactName: d.contactName ?? null,
-          phone: d.phone ?? null,
-          email: d.email || null,
-          city: d.city ?? null,
-          state: d.state ?? null,
-          address: d.address ?? null,
-          latitude: d.latitude != null ? String(d.latitude) : null,
-          longitude: d.longitude != null ? String(d.longitude) : null,
-          notes: d.notes ?? null,
-          isSampleData: false,
-        })
-        .returning();
+      const sup = await db.transaction(async (tx) => {
+        const [createdSup] = await tx
+          .insert(suppliers)
+          .values({
+            businessId: ctx.businessId!,
+            supplierName: d.name,
+            contactPerson: d.contactName ?? null,
+            phone: d.phone,
+            email: d.email || null,
+            supplierCategory: d.supplierCategory ?? null,
+            gstNumber: d.gstNumber ?? null,
+            city: d.city ?? null,
+            state: d.state ?? null,
+            addressLine: d.address ?? null,
+            paymentTerms: d.paymentTerms ?? null,
+            notes: d.notes ?? null,
+            country: 'India',
+            status: 'active',
+          })
+          .returning();
 
-      if (d.initialMaterial) {
-        await db.insert(supplierMaterials).values({
-          businessId: ctx.businessId!,
-          supplierId: sup.id,
-          materialName: d.initialMaterial.materialName,
-          unit: d.initialMaterial.unit,
-          previousPrice: String(d.initialMaterial.currentPrice),
-          currentPrice: String(d.initialMaterial.currentPrice),
-          currency: 'INR',
-        });
-      }
+        if (d.initialMaterial) {
+          const [sp] = await tx
+            .insert(supplierProducts)
+            .values({
+              supplierId: createdSup.id,
+              materialName: d.initialMaterial.materialName,
+              unit: d.initialMaterial.unit,
+              unitPrice: String(d.initialMaterial.currentPrice),
+              minimumOrderQuantity: '1',
+              isAvailable: true,
+            })
+            .returning();
+
+          await tx.insert(supplierPriceHistory).values({
+            supplierProductId: sp.id,
+            previousPrice: String(d.initialMaterial.currentPrice),
+            newPrice: String(d.initialMaterial.currentPrice),
+            changeReason: 'Initial supplier rate recorded',
+            recordedBy: ctx.userId,
+          });
+        }
+
+        return createdSup;
+      });
+
+      await logAudit({
+        businessId: ctx.businessId,
+        userId: ctx.userId,
+        action: 'create',
+        entityType: 'supplier',
+        entityId: sup.id,
+        description: `Added supplier ${sup.supplierName}`,
+        ipAddress: req.ip,
+      });
 
       return res.status(201).json({ supplier: sup });
     } catch (err) {
-      return res.status(500).json({ error: err instanceof Error ? err.message : 'Failed to create supplier' });
+      formatSafeDatabaseLog('POST /api/suppliers', err);
+      return res.status(500).json({ error: toPublicDatabaseErrorMessage(err) });
+    }
+  },
+);
+
+apiRouter.post(
+  '/suppliers/materials',
+  requireAuth,
+  requireBusinessRole(['owner', 'manager']),
+  async (req, res) => {
+    const parsed = supplierMaterialAddSchema.safeParse(req.body);
+    if (!parsed.success) {
+      return res.status(400).json({ error: parsed.error.issues[0]?.message || 'Invalid material data' });
+    }
+    try {
+      const ctx = req.authContext!;
+      const db = getDb();
+      const d = parsed.data;
+      const [sup] = await db
+        .select()
+        .from(suppliers)
+        .where(and(eq(suppliers.id, d.supplierId), eq(suppliers.businessId, ctx.businessId!)))
+        .limit(1);
+
+      if (!sup) {
+        return res.status(404).json({ error: 'Supplier not found in your business workspace.' });
+      }
+
+      const sp = await db.transaction(async (tx) => {
+        const [created] = await tx
+          .insert(supplierProducts)
+          .values({
+            supplierId: sup.id,
+            materialName: d.materialName,
+            materialCategory: d.materialCategory ?? null,
+            unit: d.unit,
+            unitPrice: String(d.unitPrice),
+            minimumOrderQuantity: String(d.minimumOrderQuantity),
+            isAvailable: true,
+          })
+          .returning();
+
+        await tx.insert(supplierPriceHistory).values({
+          supplierProductId: created.id,
+          previousPrice: String(d.unitPrice),
+          newPrice: String(d.unitPrice),
+          changeReason: 'Material added to supplier',
+          recordedBy: ctx.userId,
+        });
+
+        return created;
+      });
+
+      return res.status(201).json({ material: sp });
+    } catch (err) {
+      formatSafeDatabaseLog('POST /api/suppliers/materials', err);
+      return res.status(500).json({ error: toPublicDatabaseErrorMessage(err) });
+    }
+  },
+);
+
+apiRouter.delete(
+  '/suppliers/:id',
+  requireAuth,
+  requireBusinessRole(['owner', 'manager']),
+  async (req, res) => {
+    if (!UUID_REGEX.test(req.params.id)) {
+      return res.status(400).json({ error: 'Invalid supplier ID.' });
+    }
+    try {
+      const ctx = req.authContext!;
+      const db = getDb();
+      const [deleted] = await db
+        .delete(suppliers)
+        .where(and(eq(suppliers.id, req.params.id), eq(suppliers.businessId, ctx.businessId!)))
+        .returning();
+      if (!deleted) {
+        return res.status(404).json({ error: 'Supplier not found in your business workspace.' });
+      }
+      await logAudit({
+        businessId: ctx.businessId,
+        userId: ctx.userId,
+        action: 'delete',
+        entityType: 'supplier',
+        entityId: deleted.id,
+        description: `Deleted supplier ${deleted.supplierName}`,
+        ipAddress: req.ip,
+      });
+      return res.json({ deleted: true });
+    } catch (err) {
+      formatSafeDatabaseLog('DELETE /api/suppliers/:id', err);
+      return res.status(500).json({ error: toPublicDatabaseErrorMessage(err) });
     }
   },
 );
@@ -651,7 +1153,7 @@ apiRouter.post(
 apiRouter.post(
   '/suppliers/price-update',
   requireAuth,
-  requireBusinessRole(['owner', 'manager', 'administrator']),
+  requireBusinessRole(['owner', 'manager']),
   async (req, res) => {
     const parsed = supplierPriceUpdateSchema.safeParse(req.body);
     if (!parsed.success) {
@@ -662,107 +1164,168 @@ apiRouter.post(
       const db = getDb();
       const d = parsed.data;
 
-      const [supMat] = await db
-        .select()
-        .from(supplierMaterials)
+      // Join supplier_products -> suppliers to strictly verify business ownership
+      const [found] = await db
+        .select({
+          sp: supplierProducts,
+          sup: suppliers,
+        })
+        .from(supplierProducts)
+        .innerJoin(suppliers, eq(supplierProducts.supplierId, suppliers.id))
         .where(
           and(
-            eq(supplierMaterials.id, d.supplierMaterialId),
-            eq(supplierMaterials.businessId, ctx.businessId!),
+            eq(supplierProducts.id, d.supplierMaterialId),
+            eq(suppliers.businessId, ctx.businessId!),
           ),
         )
         .limit(1);
 
-      if (!supMat) {
+      if (!found) {
         return res.status(404).json({ error: 'Supplier material not found in your business.' });
       }
 
-      const oldPrice = Number(supMat.currentPrice);
+      const supMat = found.sp;
+      const oldPrice = Number(supMat.unitPrice);
       const newPrice = d.newPrice;
-      const pctChange = oldPrice > 0 ? Number((((newPrice - oldPrice) / oldPrice) * 100).toFixed(2)) : 0;
+      const pctChange =
+        oldPrice > 0 ? Number((((newPrice - oldPrice) / oldPrice) * 100).toFixed(2)) : 0;
 
-      await db
-        .update(supplierMaterials)
-        .set({
-          previousPrice: String(oldPrice),
-          currentPrice: String(newPrice),
-          lastUpdatedAt: new Date(),
-        })
-        .where(eq(supplierMaterials.id, supMat.id));
-
-      await db.insert(materialPrices).values({
-        businessId: ctx.businessId!,
-        supplierMaterialId: supMat.id,
-        oldPrice: String(oldPrice),
-        newPrice: String(newPrice),
-        percentageChange: String(pctChange),
-        recordedBy: ctx.userId,
-        reason: d.reason || 'Supplier rate revision',
-      });
-
-      // Identify affected products linked to this supplier
-      const affectedProducts = await db
-        .select()
-        .from(products)
-        .where(
-          and(
-            eq(products.businessId, ctx.businessId!),
-            eq(products.primarySupplierId, supMat.supplierId),
-          ),
-        );
-
-      const generatedRecs = [];
-      for (const prod of affectedProducts) {
-        const currentUnitCost = Number(prod.unitCost);
-        const currentSelling = Number(prod.sellingPrice);
-        const impact = calculateSupplierPriceImpact({
-          oldMaterialPrice: oldPrice,
-          newMaterialPrice: newPrice,
-          materialQuantityPerBatch: 1,
-          otherBatchCosts: Math.max(0, currentUnitCost - oldPrice),
-          batchQuantity: 1,
-          currentSellingPrice: currentSelling,
-        });
-
-        await db
-          .update(products)
+      const generatedRecs = await db.transaction(async (tx) => {
+        await tx
+          .update(supplierProducts)
           .set({
-            unitCost: String(impact.newUnitCost),
-            status: 'needs_price_review',
+            unitPrice: String(newPrice),
+            lastPriceUpdatedAt: new Date(),
             updatedAt: new Date(),
           })
-          .where(eq(products.id, prod.id));
+          .where(eq(supplierProducts.id, supMat.id));
 
-        const [rec] = await db
-          .insert(pricingRecommendations)
-          .values({
-            businessId: ctx.businessId!,
-            productId: prod.id,
-            method: 'target_margin',
-            targetMarginPercent: '35',
-            unitCost: String(impact.newUnitCost),
-            suggestedSellingPrice: String(impact.suggestedNewSellingPrice),
-            expectedProfitPerUnit: String(
-              Number((impact.suggestedNewSellingPrice - impact.newUnitCost).toFixed(2)),
-            ),
-            effectiveMarginPercent: '35',
-            triggerReason: `${supMat.materialName} changed ${pctChange >= 0 ? '+' : ''}${pctChange}% (₹${oldPrice} -> ₹${newPrice})`,
-            status: 'pending_approval',
-          })
-          .returning();
-
-        generatedRecs.push({ rec, impact, productName: prod.name });
-      }
-
-      if (generatedRecs.length > 0) {
-        await db.insert(notifications).values({
-          businessId: ctx.businessId!,
-          type: 'price_alert',
-          title: `Material price update affects ${generatedRecs.length} product(s)`,
-          message: `${supMat.materialName} updated to ₹${newPrice}. Review suggested prices before publishing.`,
-          actionUrl: '/pricing-engine',
+        await tx.insert(supplierPriceHistory).values({
+          supplierProductId: supMat.id,
+          previousPrice: String(oldPrice),
+          newPrice: String(newPrice),
+          changeReason: d.reason || 'Supplier rate revision',
+          recordedBy: ctx.userId,
         });
-      }
+
+        // Identify affected products belonging to this business (matching supplier name or material name in product_materials)
+        const bizProducts = await tx
+          .select()
+          .from(products)
+          .where(eq(products.businessId, ctx.businessId!));
+
+        const bizProductIds = bizProducts.map((p) => p.id);
+        const prodMats =
+          bizProductIds.length > 0
+            ? await tx
+                .select()
+                .from(productMaterials)
+                .where(inArray(productMaterials.productId, bizProductIds))
+            : [];
+
+        const matchedProductIds = new Set(
+          prodMats
+            .filter(
+              (m) =>
+                m.supplierName?.toLowerCase() === found.sup.supplierName.toLowerCase() ||
+                m.materialName.toLowerCase().includes(supMat.materialName.toLowerCase()),
+            )
+            .map((m) => m.productId),
+        );
+
+        const affectedProducts = bizProducts.filter((p) => matchedProductIds.has(p.id));
+        const results = [];
+
+        for (const prod of affectedProducts) {
+          const [latestCost] = await tx
+            .select()
+            .from(productCosts)
+            .where(eq(productCosts.productId, prod.id))
+            .orderBy(desc(productCosts.calculatedAt))
+            .limit(1);
+
+          const currentUnitCost = latestCost ? Number(latestCost.costPerUnit ?? 0) : 0;
+          const currentSelling = Number(prod.sellingPrice);
+
+          const impact = calculateSupplierPriceImpact({
+            oldMaterialPrice: oldPrice,
+            newMaterialPrice: newPrice,
+            materialQuantityPerBatch: 1,
+            otherBatchCosts: Math.max(0, currentUnitCost - oldPrice),
+            batchQuantity: 1,
+            currentSellingPrice: currentSelling,
+          });
+
+          const [newCost] = await tx
+            .insert(productCosts)
+            .values({
+              productId: prod.id,
+              materialCost: String(impact.newUnitCost),
+              productionQuantity: '1',
+              notes: `Recalculated after ${supMat.materialName} rate change`,
+            })
+            .returning();
+
+          await tx.insert(costHistory).values({
+            productId: prod.id,
+            productCostId: newCost.id,
+            previousCost: String(currentUnitCost),
+            newCost: String(impact.newUnitCost),
+            changePercentage: String(pctChange),
+            changeReason: `${supMat.materialName} price revision`,
+            recordedBy: ctx.userId,
+          });
+
+          const triggerReason = `${supMat.materialName} changed ${pctChange >= 0 ? '+' : ''}${pctChange}% (₹${oldPrice} -> ₹${newPrice})`;
+          const expectedProfit = Number(
+            (impact.suggestedNewSellingPrice - impact.newUnitCost).toFixed(2),
+          );
+
+          const [rec] = await tx
+            .insert(aiGenerations)
+            .values({
+              businessId: ctx.businessId!,
+              userId: ctx.userId,
+              generationType: 'pricing_suggestion',
+              inputPrompt: triggerReason,
+              generatedContent: `Suggested selling price ₹${impact.suggestedNewSellingPrice} for ${prod.name}`,
+              aiProvider: 'voicefirst-engine',
+              aiModel: 'margin-calculator-v1',
+              generationStatus: 'completed',
+              generatedData: {
+                productId: prod.id,
+                productName: prod.name,
+                costRecordId: newCost.id,
+                method: 'target_margin',
+                targetMarginPercent: 35,
+                unitCost: impact.newUnitCost,
+                suggestedSellingPrice: impact.suggestedNewSellingPrice,
+                expectedProfitPerUnit: expectedProfit,
+                effectiveMarginPercent: 35,
+                triggerReason,
+                approvalStatus: 'pending_approval',
+              },
+            })
+            .returning();
+
+          results.push({ rec, impact, productName: prod.name });
+        }
+
+        if (results.length > 0) {
+          await tx.insert(notifications).values({
+            businessId: ctx.businessId!,
+            title: `Material price update affects ${results.length} product(s)`,
+            message: `${supMat.materialName} updated to ₹${newPrice}. Review suggested prices before publishing.`,
+            notificationType: 'supplier_price_change',
+            priority: 'high',
+            referenceType: 'supplier_product',
+            referenceId: supMat.id,
+            actionUrl: '/pricing-engine',
+          });
+        }
+
+        return results;
+      });
 
       return res.json({
         oldPrice,
@@ -771,16 +1334,17 @@ apiRouter.post(
         affectedRecommendations: generatedRecs,
       });
     } catch (err) {
-      return res.status(500).json({ error: err instanceof Error ? err.message : 'Price update failed' });
+      formatSafeDatabaseLog('POST /api/suppliers/price-update', err);
+      return res.status(500).json({ error: toPublicDatabaseErrorMessage(err) });
     }
   },
 );
 
-// 9. Inventory Management
+// 9. Inventory Management (linked 1-to-1 with products)
 apiRouter.post(
   '/inventory',
   requireAuth,
-  requireBusinessRole(['owner', 'manager', 'staff', 'administrator']),
+  requireBusinessRole(['owner', 'manager', 'employee', 'staff']),
   async (req, res) => {
     const parsed = inventorySchema.safeParse(req.body);
     if (!parsed.success) {
@@ -790,34 +1354,194 @@ apiRouter.post(
       const ctx = req.authContext!;
       const db = getDb();
       const d = parsed.data;
-      const [created] = await db
-        .insert(inventory)
-        .values({
-          businessId: ctx.businessId!,
-          materialName: d.materialName,
-          unit: d.unit,
-          quantityAvailable: String(d.quantityAvailable),
-          minimumStockLevel: String(d.minimumStockLevel),
-          purchasePrice: String(d.purchasePrice),
-          supplierId: d.supplierId ?? null,
-          notes: d.notes ?? null,
-          isSampleData: false,
-        })
-        .returning();
 
-      if (d.quantityAvailable <= d.minimumStockLevel) {
-        await db.insert(notifications).values({
-          businessId: ctx.businessId!,
-          type: 'low_stock',
-          title: `Low stock: ${d.materialName}`,
-          message: `Available ${d.quantityAvailable} ${d.unit} is at or below minimum ${d.minimumStockLevel} ${d.unit}.`,
-          actionUrl: '/inventory',
+      if (!d.productId && !d.materialName) {
+        return res.status(400).json({ error: 'Select a product or provide an item name.' });
+      }
+
+      const item = await db.transaction(async (tx) => {
+        let targetProductId = d.productId;
+        if (targetProductId) {
+          const [ownedProd] = await tx
+            .select()
+            .from(products)
+            .where(and(eq(products.id, targetProductId), eq(products.businessId, ctx.businessId!)))
+            .limit(1);
+          if (!ownedProd) {
+            throw new Error('Product not found in your business workspace.');
+          }
+        } else {
+          // Create a material/stock product record so inventory FK is satisfied cleanly
+          const [createdProd] = await tx
+            .insert(products)
+            .values({
+              businessId: ctx.businessId!,
+              name: d.materialName!,
+              category: 'Raw Material',
+              unit: d.unit,
+              sellingPrice: String(d.purchasePrice),
+              status: 'active',
+            })
+            .returning();
+          targetProductId = createdProd.id;
+          await tx.insert(productCosts).values({
+            productId: targetProductId,
+            materialCost: String(d.purchasePrice),
+            productionQuantity: '1',
+          });
+        }
+
+        const [existingInv] = await tx
+          .select()
+          .from(inventory)
+          .where(eq(inventory.productId, targetProductId))
+          .limit(1);
+
+        let savedInv;
+        if (existingInv) {
+          [savedInv] = await tx
+            .update(inventory)
+            .set({
+              quantityAvailable: String(d.quantityAvailable),
+              minimumStockLevel: String(d.minimumStockLevel),
+              unit: d.unit,
+              lastUpdatedAt: new Date(),
+              updatedAt: new Date(),
+            })
+            .where(eq(inventory.id, existingInv.id))
+            .returning();
+        } else {
+          [savedInv] = await tx
+            .insert(inventory)
+            .values({
+              productId: targetProductId,
+              quantityAvailable: String(d.quantityAvailable),
+              quantityReserved: '0',
+              minimumStockLevel: String(d.minimumStockLevel),
+              unit: d.unit,
+              lastRestockedAt: d.quantityAvailable > 0 ? new Date() : null,
+            })
+            .returning();
+        }
+
+        if (d.quantityAvailable > 0) {
+          await tx.insert(stockMovements).values({
+            productId: targetProductId,
+            movementType: 'purchase',
+            quantity: String(d.quantityAvailable),
+            direction: 'in',
+            unitCost: String(d.purchasePrice),
+            notes: d.notes ?? 'Inventory stock recorded',
+            performedBy: ctx.userId,
+          });
+        }
+
+        if (d.quantityAvailable <= d.minimumStockLevel) {
+          await tx.insert(notifications).values({
+            businessId: ctx.businessId!,
+            title: `Low stock: ${d.materialName || 'Inventory item'}`,
+            message: `Available ${d.quantityAvailable} ${d.unit} is at or below minimum ${d.minimumStockLevel} ${d.unit}.`,
+            notificationType: d.quantityAvailable === 0 ? 'out_of_stock' : 'low_stock',
+            referenceType: 'inventory',
+            referenceId: savedInv.id,
+            actionUrl: '/inventory',
+          });
+        }
+
+        return savedInv;
+      });
+
+      return res.status(201).json({ item });
+    } catch (err) {
+      formatSafeDatabaseLog('POST /api/inventory', err);
+      return res.status(500).json({ error: toPublicDatabaseErrorMessage(err) });
+    }
+  },
+);
+
+apiRouter.patch(
+  '/inventory/:id',
+  requireAuth,
+  requireBusinessRole(['owner', 'manager', 'employee', 'staff']),
+  async (req, res) => {
+    if (!UUID_REGEX.test(req.params.id)) {
+      return res.status(400).json({ error: 'Invalid inventory ID.' });
+    }
+    const parsed = inventoryPatchSchema.safeParse(req.body);
+    if (!parsed.success) {
+      return res.status(400).json({ error: parsed.error.issues[0]?.message || 'Invalid stock update' });
+    }
+    try {
+      const ctx = req.authContext!;
+      const db = getDb();
+      const d = parsed.data;
+
+      const [found] = await db
+        .select({ inv: inventory, prod: products })
+        .from(inventory)
+        .innerJoin(products, eq(inventory.productId, products.id))
+        .where(and(eq(inventory.id, req.params.id), eq(products.businessId, ctx.businessId!)))
+        .limit(1);
+
+      if (!found) {
+        return res.status(404).json({ error: 'Inventory record not found in your business.' });
+      }
+
+      const prevQty = Number(found.inv.quantityAvailable);
+      const reservedQty = Number(found.inv.quantityReserved);
+      if (d.quantityAvailable < reservedQty) {
+        return res.status(400).json({
+          error: `Available stock cannot be less than reserved quantity (${reservedQty}).`,
         });
       }
 
-      return res.status(201).json({ item: created });
+      const delta = Number((d.quantityAvailable - prevQty).toFixed(3));
+      const updated = await db.transaction(async (tx) => {
+        const [row] = await tx
+          .update(inventory)
+          .set({
+            quantityAvailable: String(d.quantityAvailable),
+            ...(d.minimumStockLevel !== undefined
+              ? { minimumStockLevel: String(d.minimumStockLevel) }
+              : {}),
+            lastRestockedAt: delta > 0 ? new Date() : found.inv.lastRestockedAt,
+            lastUpdatedAt: new Date(),
+            updatedAt: new Date(),
+          })
+          .where(eq(inventory.id, found.inv.id))
+          .returning();
+
+        if (delta !== 0) {
+          await tx.insert(stockMovements).values({
+            productId: found.prod.id,
+            movementType: d.movementType,
+            quantity: String(Math.abs(delta)),
+            direction: delta > 0 ? 'in' : 'out',
+            notes: d.notes ?? 'Manual stock adjustment',
+            performedBy: ctx.userId,
+          });
+        }
+
+        const minLvl = d.minimumStockLevel ?? Number(found.inv.minimumStockLevel);
+        if (d.quantityAvailable <= minLvl) {
+          await tx.insert(notifications).values({
+            businessId: ctx.businessId!,
+            title: `Low stock: ${found.prod.name}`,
+            message: `Stock (${d.quantityAvailable} ${found.inv.unit}) is at or below minimum ${minLvl} ${found.inv.unit}.`,
+            notificationType: d.quantityAvailable === 0 ? 'out_of_stock' : 'low_stock',
+            referenceType: 'inventory',
+            referenceId: found.inv.id,
+            actionUrl: '/inventory',
+          });
+        }
+
+        return row;
+      });
+
+      return res.json({ item: updated });
     } catch (err) {
-      return res.status(500).json({ error: err instanceof Error ? err.message : 'Inventory save failed' });
+      formatSafeDatabaseLog('PATCH /api/inventory/:id', err);
+      return res.status(500).json({ error: toPublicDatabaseErrorMessage(err) });
     }
   },
 );
@@ -826,7 +1550,7 @@ apiRouter.post(
 apiRouter.post(
   '/pricing/calculate',
   requireAuth,
-  requireBusinessRole(['owner', 'manager', 'administrator']),
+  requireBusinessRole(['owner', 'manager']),
   async (req, res) => {
     const parsed = costCalculationSchema.safeParse(req.body);
     if (!parsed.success) {
@@ -840,7 +1564,14 @@ apiRouter.post(
         return res.status(404).json({ error: 'Product not found in your business workspace.' });
       }
 
-      const cost = calculateCostBreakdown(d);
+      const cost = calculateCostBreakdown({
+        rawMaterialCost: d.rawMaterialCost,
+        labourCost: d.labourCost,
+        packagingCost: d.packagingCost,
+        transportationCost: d.transportationCost,
+        otherExpenses: (d.otherExpenses ?? 0) + (d.electricityCost ?? 0),
+        batchQuantity: d.batchQuantity,
+      });
       const pricing = calculatePricingRecommendation({
         unitCost: cost.unitCost,
         batchQuantity: d.batchQuantity,
@@ -850,42 +1581,88 @@ apiRouter.post(
       });
 
       const db = getDb();
-      const [savedCost] = await db
-        .insert(costRecords)
-        .values({
-          businessId: ctx.businessId!,
-          productId: prod.id,
-          batchQuantity: cost.batchQuantity,
-          rawMaterialCost: String(cost.rawMaterialCost),
-          labourCost: String(cost.labourCost),
-          packagingCost: String(cost.packagingCost),
-          transportationCost: String(cost.transportationCost),
-          otherExpenses: String(cost.otherExpenses),
-          totalBatchCost: String(cost.totalBatchCost),
-          unitCost: String(cost.unitCost),
-          currency: 'INR',
-          notes: d.notes ?? null,
-          createdBy: ctx.userId,
-        })
-        .returning();
+      const { savedRec } = await db.transaction(async (tx) => {
+        const [latestCost] = await tx
+          .select()
+          .from(productCosts)
+          .where(eq(productCosts.productId, prod.id))
+          .orderBy(desc(productCosts.calculatedAt))
+          .limit(1);
 
-      const [savedRec] = await db
-        .insert(pricingRecommendations)
-        .values({
+        const [savedCost] = await tx
+          .insert(productCosts)
+          .values({
+            productId: prod.id,
+            materialCost: String(d.rawMaterialCost),
+            labourCost: String(d.labourCost),
+            electricityCost: String(d.electricityCost ?? 0),
+            packagingCost: String(d.packagingCost),
+            transportationCost: String(d.transportationCost),
+            otherCost: String(d.otherExpenses),
+            productionQuantity: String(cost.batchQuantity),
+            notes: d.notes ?? null,
+          })
+          .returning();
+
+        const prevUnitCost = latestCost ? Number(latestCost.costPerUnit ?? 0) : null;
+        if (prevUnitCost !== null && prevUnitCost !== cost.unitCost) {
+          const pct =
+            prevUnitCost > 0
+              ? Number((((cost.unitCost - prevUnitCost) / prevUnitCost) * 100).toFixed(2))
+              : 0;
+          await tx.insert(costHistory).values({
+            productId: prod.id,
+            productCostId: savedCost.id,
+            previousCost: String(prevUnitCost),
+            newCost: String(cost.unitCost),
+            changePercentage: String(pct),
+            changeReason: 'Batch cost & margin calculation',
+            recordedBy: ctx.userId,
+          });
+        }
+
+        // Save pricing rule
+        await tx.insert(pricingRules).values({
           businessId: ctx.businessId!,
           productId: prod.id,
-          costRecordId: savedCost.id,
-          method: d.method,
-          markupPercent: d.markupPercent != null ? String(d.markupPercent) : null,
-          targetMarginPercent: d.targetMarginPercent != null ? String(d.targetMarginPercent) : null,
-          unitCost: String(cost.unitCost),
-          suggestedSellingPrice: String(pricing.suggestedSellingPrice),
-          expectedProfitPerUnit: String(pricing.expectedProfitPerUnit),
-          effectiveMarginPercent: String(pricing.effectiveMarginPercent),
-          triggerReason: 'Manual cost & margin calculation (awaiting approval)',
-          status: 'pending_approval',
-        })
-        .returning();
+          ruleName: `${prod.name} (${d.method})`,
+          pricingMethod: d.method === 'target_margin' ? 'profit_margin' : 'markup',
+          targetProfitMargin: d.targetMarginPercent != null ? String(d.targetMarginPercent) : null,
+          markupPercentage: d.markupPercent != null ? String(d.markupPercent) : null,
+          isActive: true,
+        });
+
+        // Persist pending pricing recommendation in ai_generations
+        const [rec] = await tx
+          .insert(aiGenerations)
+          .values({
+            businessId: ctx.businessId!,
+            userId: ctx.userId,
+            generationType: 'pricing_suggestion',
+            inputPrompt: 'Manual cost & margin calculation (awaiting approval)',
+            generatedContent: `Suggested selling price ₹${pricing.suggestedSellingPrice} for ${prod.name}`,
+            aiProvider: 'voicefirst-engine',
+            aiModel: 'margin-calculator-v1',
+            generationStatus: 'completed',
+            generatedData: {
+              productId: prod.id,
+              productName: prod.name,
+              costRecordId: savedCost.id,
+              method: d.method,
+              markupPercent: d.markupPercent ?? null,
+              targetMarginPercent: d.targetMarginPercent ?? null,
+              unitCost: cost.unitCost,
+              suggestedSellingPrice: pricing.suggestedSellingPrice,
+              expectedProfitPerUnit: pricing.expectedProfitPerUnit,
+              effectiveMarginPercent: pricing.effectiveMarginPercent,
+              triggerReason: 'Manual cost & margin calculation (awaiting approval)',
+              approvalStatus: 'pending_approval',
+            },
+          })
+          .returning();
+
+        return { savedCost, savedRec: rec };
+      });
 
       return res.status(201).json({
         costBreakdown: cost,
@@ -893,7 +1670,8 @@ apiRouter.post(
         recommendationId: savedRec.id,
       });
     } catch (err) {
-      return res.status(500).json({ error: err instanceof Error ? err.message : 'Calculation failed' });
+      formatSafeDatabaseLog('POST /api/pricing/calculate', err);
+      return res.status(500).json({ error: toPublicDatabaseErrorMessage(err) });
     }
   },
 );
@@ -901,7 +1679,7 @@ apiRouter.post(
 apiRouter.post(
   '/pricing/approve',
   requireAuth,
-  requireBusinessRole(['owner', 'manager', 'administrator']),
+  requireBusinessRole(['owner', 'manager']),
   async (req, res) => {
     const parsed = approvePricingSchema.safeParse(req.body);
     if (!parsed.success) {
@@ -914,11 +1692,12 @@ apiRouter.post(
       const db = getDb();
       const [rec] = await db
         .select()
-        .from(pricingRecommendations)
+        .from(aiGenerations)
         .where(
           and(
-            eq(pricingRecommendations.id, parsed.data.recommendationId),
-            eq(pricingRecommendations.businessId, ctx.businessId!),
+            eq(aiGenerations.id, parsed.data.recommendationId),
+            eq(aiGenerations.businessId, ctx.businessId!),
+            eq(aiGenerations.generationType, 'pricing_suggestion'),
           ),
         )
         .limit(1);
@@ -927,91 +1706,171 @@ apiRouter.post(
         return res.status(404).json({ error: 'Recommendation not found in your business workspace.' });
       }
 
-      await db
-        .update(pricingRecommendations)
-        .set({
-          status: 'approved',
-          approvedBy: ctx.userId,
-          approvedAt: new Date(),
-        })
-        .where(eq(pricingRecommendations.id, rec.id));
+      const data = (rec.generatedData ?? {}) as Record<string, unknown>;
+      const productId = typeof data.productId === 'string' ? data.productId : '';
+      if (!UUID_REGEX.test(productId)) {
+        return res.status(400).json({ error: 'Recommendation does not reference a valid product.' });
+      }
 
-      const [updatedProduct] = await db
-        .update(products)
-        .set({
-          unitCost: rec.unitCost,
-          sellingPrice: String(parsed.data.approvedSellingPrice),
-          status: 'active',
-          updatedAt: new Date(),
-        })
-        .where(and(eq(products.id, rec.productId), eq(products.businessId, ctx.businessId!)))
-        .returning();
+      const updatedProduct = await db.transaction(async (tx) => {
+        await tx
+          .update(aiGenerations)
+          .set({
+            generatedData: {
+              ...data,
+              approvalStatus: 'approved',
+              approvedSellingPrice: parsed.data.approvedSellingPrice,
+              approvedBy: ctx.userId,
+              approvedAt: new Date().toISOString(),
+            },
+            userFeedback: 'helpful',
+            updatedAt: new Date(),
+          })
+          .where(and(eq(aiGenerations.id, rec.id), eq(aiGenerations.businessId, ctx.businessId!)));
+
+        const [prod] = await tx
+          .update(products)
+          .set({
+            sellingPrice: String(parsed.data.approvedSellingPrice),
+            status: 'active',
+            updatedAt: new Date(),
+          })
+          .where(and(eq(products.id, productId), eq(products.businessId, ctx.businessId!)))
+          .returning();
+
+        return prod;
+      });
 
       await logAudit({
         businessId: ctx.businessId,
         userId: ctx.userId,
-        action: 'APPROVE_PRICE_CHANGE',
+        action: 'update',
         entityType: 'product',
-        entityId: rec.productId,
+        entityId: productId,
+        description: `Approved new selling price ₹${parsed.data.approvedSellingPrice}`,
         metadata: { approvedSellingPrice: parsed.data.approvedSellingPrice },
         ipAddress: req.ip,
       });
 
       return res.json({ approved: true, product: updatedProduct });
     } catch (err) {
-      return res.status(500).json({ error: err instanceof Error ? err.message : 'Approval failed' });
+      formatSafeDatabaseLog('POST /api/pricing/approve', err);
+      return res.status(500).json({ error: toPublicDatabaseErrorMessage(err) });
     }
   },
 );
 
-// 11. Sales Recording
+// 11. Sales Recording (Transactional across sales, sale_items, inventory, stock_movements)
 apiRouter.post(
   '/sales',
   requireAuth,
-  requireBusinessRole(['owner', 'manager', 'staff', 'administrator']),
+  requireBusinessRole(['owner', 'manager', 'employee', 'staff']),
   async (req, res) => {
+    const parsed = saleSchema.safeParse(req.body);
+    if (!parsed.success) {
+      return res.status(400).json({ error: parsed.error.issues[0]?.message || 'Invalid sale data.' });
+    }
     try {
       const ctx = req.authContext!;
-      const { productId, quantitySold, channel } = req.body ?? {};
-      const qty = Number(quantitySold);
-      if (!productId || !Number.isInteger(qty) || qty <= 0) {
-        return res.status(400).json({ error: 'Valid productId and positive quantitySold required.' });
-      }
-      const prod = await getSingleProduct(ctx.businessId!, productId);
+      const d = parsed.data;
+      const prod = await getSingleProduct(ctx.businessId!, d.productId);
       if (!prod) {
         return res.status(404).json({ error: 'Product not found in your business.' });
       }
 
       const unitPrice = Number(prod.sellingPrice);
-      const unitCost = Number(prod.unitCost);
-      const totalRevenue = Number((unitPrice * qty).toFixed(2));
-      const estimatedCost = Number((unitCost * qty).toFixed(2));
-      const estimatedProfit = Number((totalRevenue - estimatedCost).toFixed(2));
+      const subtotal = Number((unitPrice * d.quantitySold).toFixed(2));
+      const saleNumber = `VF-${Date.now()}-${crypto.randomBytes(2).toString('hex').toUpperCase()}`;
 
       const db = getDb();
-      const [sale] = await db
-        .insert(salesRecords)
-        .values({
-          businessId: ctx.businessId!,
+      const createdSale = await db.transaction(async (tx) => {
+        const [sale] = await tx
+          .insert(sales)
+          .values({
+            businessId: ctx.businessId!,
+            saleNumber,
+            customerName: d.customerName ?? null,
+            status: 'completed',
+            paymentStatus: 'paid',
+            paymentMethod: d.paymentMethod,
+            subtotal: String(subtotal),
+            amountPaid: String(subtotal),
+            notes: d.channel,
+            createdBy: ctx.userId,
+          })
+          .returning();
+
+        await tx.insert(saleItems).values({
+          saleId: sale.id,
           productId: prod.id,
-          quantitySold: qty,
-          unitSellingPrice: String(unitPrice),
-          totalRevenue: String(totalRevenue),
-          estimatedCost: String(estimatedCost),
-          estimatedProfit: String(estimatedProfit),
-          channel: typeof channel === 'string' && channel.trim() ? channel.trim() : 'Direct Workshop',
-          isSampleData: false,
-        })
-        .returning();
+          productName: prod.name,
+          productSku: prod.sku,
+          quantity: String(d.quantitySold),
+          unit: prod.unit,
+          unitPrice: String(unitPrice),
+        });
 
-      await db
-        .update(products)
-        .set({ stockQuantity: Math.max(0, prod.stockQuantity - qty), updatedAt: new Date() })
-        .where(eq(products.id, prod.id));
+        const [inv] = await tx
+          .select()
+          .from(inventory)
+          .where(eq(inventory.productId, prod.id))
+          .limit(1);
 
-      return res.status(201).json({ sale });
+        if (inv) {
+          const prevAvail = Number(inv.quantityAvailable);
+          const reserved = Number(inv.quantityReserved);
+          const nextAvail = Math.max(reserved, prevAvail - d.quantitySold);
+
+          await tx
+            .update(inventory)
+            .set({
+              quantityAvailable: String(nextAvail),
+              lastUpdatedAt: new Date(),
+              updatedAt: new Date(),
+            })
+            .where(eq(inventory.id, inv.id));
+
+          await tx.insert(stockMovements).values({
+            productId: prod.id,
+            movementType: 'sale',
+            quantity: String(d.quantitySold),
+            direction: 'out',
+            referenceNumber: saleNumber,
+            unitCost: String(unitPrice),
+            notes: `Sold via ${d.channel}`,
+            performedBy: ctx.userId,
+          });
+
+          if (nextAvail <= Number(inv.minimumStockLevel)) {
+            await tx.insert(notifications).values({
+              businessId: ctx.businessId!,
+              title: `Low stock after sale: ${prod.name}`,
+              message: `Remaining stock (${nextAvail} ${inv.unit}) is at or below minimum ${inv.minimumStockLevel} ${inv.unit}.`,
+              notificationType: nextAvail === 0 ? 'out_of_stock' : 'low_stock',
+              referenceType: 'product',
+              referenceId: prod.id,
+              actionUrl: '/inventory',
+            });
+          }
+        }
+
+        return sale;
+      });
+
+      await logAudit({
+        businessId: ctx.businessId,
+        userId: ctx.userId,
+        action: 'create',
+        entityType: 'sale',
+        entityId: createdSale.id,
+        description: `Recorded sale ${saleNumber}`,
+        ipAddress: req.ip,
+      });
+
+      return res.status(201).json({ sale: createdSale });
     } catch (err) {
-      return res.status(500).json({ error: err instanceof Error ? err.message : 'Failed to record sale' });
+      formatSafeDatabaseLog('POST /api/sales', err);
+      return res.status(500).json({ error: toPublicDatabaseErrorMessage(err) });
     }
   },
 );
@@ -1036,40 +1895,34 @@ apiRouter.post('/assistant/turn', aiRateLimit, requireAuth, requireBusinessRole(
     const biz = await getBusinessById(ctx.businessId!);
 
     let convId = d.conversationId;
-    if (!convId) {
+    if (convId) {
+      // Strictly verify conversation belongs to this authenticated business
+      const [ownedConv] = await db
+        .select()
+        .from(conversations)
+        .where(and(eq(conversations.id, convId), eq(conversations.businessId, ctx.businessId!)))
+        .limit(1);
+      if (!ownedConv) {
+        return res.status(403).json({ error: 'Forbidden: Conversation does not belong to your business.' });
+      }
+    } else {
       const [newConv] = await db
         .insert(conversations)
         .values({
           businessId: ctx.businessId!,
           userId: ctx.userId,
           title: `Voice Session — ${new Date().toLocaleDateString('en-IN')}`,
-          language: d.language,
-          mode: 'voice',
-          workflowStep: d.workflowStep,
+          conversationType: 'voice_assistant',
+          preferredLanguage: d.language,
+          inputMode: 'voice',
+          status: 'active',
+          contextData: { workflowStep: d.workflowStep },
         })
         .returning();
       convId = newConv.id;
     }
 
-    await db.insert(conversationMessages).values({
-      businessId: ctx.businessId!,
-      conversationId: convId,
-      role: 'user',
-      content: d.message,
-      language: d.language,
-    });
-
-    if (d.voiceConsentGranted) {
-      await db.insert(voiceTranscripts).values({
-        businessId: ctx.businessId!,
-        conversationId: convId,
-        userId: ctx.userId,
-        language: d.language,
-        rawTranscript: d.message,
-        consentGranted: true,
-      });
-    }
-
+    const startTime = Date.now();
     const aiResult = await processVoiceBusinessTurn({
       message: d.message,
       language: d.language,
@@ -1077,40 +1930,83 @@ apiRouter.post('/assistant/turn', aiRateLimit, requireAuth, requireBusinessRole(
       history: d.history,
       businessName: biz?.name,
     });
+    const responseTimeMs = Date.now() - startTime;
 
-    await db.insert(conversationMessages).values({
-      businessId: ctx.businessId!,
-      conversationId: convId,
-      role: 'assistant',
-      content: aiResult.reply,
-      language: d.language,
-      needsNumericConfirmation: aiResult.needsNumericConfirmation,
-      interpretedAmountInr:
-        aiResult.interpretedAmountInr != null ? String(aiResult.interpretedAmountInr) : null,
-      amountConfirmed: false,
+    await db.transaction(async (tx) => {
+      const [userMsg] = await tx
+        .insert(conversationMessages)
+        .values({
+          conversationId: convId!,
+          userId: ctx.userId,
+          role: 'user',
+          content: d.message,
+          messageType: 'voice',
+          language: d.language,
+        })
+        .returning();
+
+      if (d.voiceConsentGranted) {
+        await tx.insert(voiceTranscripts).values({
+          conversationId: convId!,
+          messageId: userMsg.id,
+          userId: ctx.userId,
+          originalLanguage: d.language,
+          transcriptText: d.message,
+          transcriptionProvider: 'gemini',
+          transcriptionModel: 'gemini-3.5-transcribe',
+          processingStatus: 'completed',
+        });
+      }
+
+      await tx.insert(conversationMessages).values({
+        conversationId: convId!,
+        userId: ctx.userId,
+        role: 'assistant',
+        content: aiResult.reply,
+        messageType: 'text',
+        language: d.language,
+        aiModel: 'gemini-4-hydrogen',
+        responseTimeMs,
+        metadata: {
+          needsNumericConfirmation: aiResult.needsNumericConfirmation,
+          interpretedAmountInr: aiResult.interpretedAmountInr ?? null,
+          amountConfirmed: false,
+        },
+      });
+
+      const [convRow] = await tx
+        .select({ messageCount: conversations.messageCount })
+        .from(conversations)
+        .where(eq(conversations.id, convId!))
+        .limit(1);
+
+      await tx
+        .update(conversations)
+        .set({
+          messageCount: (convRow?.messageCount ?? 0) + 2,
+          lastMessageAt: new Date(),
+          contextData: {
+            workflowStep: aiResult.nextWorkflowStep,
+            extractedProduct: aiResult.extractedProduct,
+          },
+          updatedAt: new Date(),
+        })
+        .where(and(eq(conversations.id, convId!), eq(conversations.businessId, ctx.businessId!)));
     });
-
-    await db
-      .update(conversations)
-      .set({
-        workflowStep: aiResult.nextWorkflowStep,
-        extractedDraftJson: aiResult.extractedProduct,
-        updatedAt: new Date(),
-      })
-      .where(and(eq(conversations.id, convId), eq(conversations.businessId, ctx.businessId!)));
 
     return res.json({
       conversationId: convId,
       ...aiResult,
     });
   } catch (err) {
+    formatSafeDatabaseLog('POST /api/assistant/turn', err);
     return res.status(502).json({
       error: err instanceof Error ? err.message : 'Voice assistant processing failed.',
     });
   }
 });
 
-apiRouter.post('/assistant/transcribe', aiRateLimit, requireAuth, async (req, res) => {
+apiRouter.post('/assistant/transcribe', aiRateLimit, requireAuth, requireBusinessRole(), async (req, res) => {
   if (getMissingGeminiEnvVars().length > 0) {
     return res.status(503).json({
       error: 'GEMINI_API_KEY is not configured.',
@@ -1123,9 +2019,10 @@ apiRouter.post('/assistant/transcribe', aiRateLimit, requireAuth, async (req, re
       return res.status(400).json({ error: 'Audio payload required.' });
     }
     const allowedAudio = ['audio/webm', 'audio/wav', 'audio/mp3', 'audio/mpeg', 'audio/ogg'];
-    const cleanMime = typeof mimeType === 'string' && allowedAudio.includes(mimeType.split(';')[0])
-      ? mimeType.split(';')[0]
-      : 'audio/webm';
+    const cleanMime =
+      typeof mimeType === 'string' && allowedAudio.includes(mimeType.split(';')[0])
+        ? mimeType.split(';')[0]
+        : 'audio/webm';
 
     const transcript = await transcribeAudioBuffer({
       base64Audio,
@@ -1141,7 +2038,7 @@ apiRouter.post('/assistant/transcribe', aiRateLimit, requireAuth, async (req, re
   }
 });
 
-apiRouter.post('/assistant/tts', aiRateLimit, requireAuth, async (req, res) => {
+apiRouter.post('/assistant/tts', aiRateLimit, requireAuth, requireBusinessRole(), async (req, res) => {
   if (getMissingGeminiEnvVars().length > 0) {
     return res.status(503).json({
       error: 'GEMINI_API_KEY is not configured.',
@@ -1166,29 +2063,44 @@ apiRouter.post('/assistant/tts', aiRateLimit, requireAuth, async (req, res) => {
 });
 
 apiRouter.delete('/assistant/transcripts/:id', requireAuth, requireBusinessRole(), async (req, res) => {
+  if (!UUID_REGEX.test(req.params.id)) {
+    return res.status(400).json({ error: 'Invalid transcript ID.' });
+  }
   try {
     const ctx = req.authContext!;
     const db = getDb();
-    await db
-      .delete(voiceTranscripts)
+
+    // Verify transcript belongs to a conversation owned by ctx.businessId
+    const [vt] = await db
+      .select({ id: voiceTranscripts.id })
+      .from(voiceTranscripts)
+      .innerJoin(conversations, eq(voiceTranscripts.conversationId, conversations.id))
       .where(
         and(
           eq(voiceTranscripts.id, req.params.id),
-          eq(voiceTranscripts.businessId, ctx.businessId!),
+          eq(conversations.businessId, ctx.businessId!),
         ),
-      );
+      )
+      .limit(1);
+
+    if (!vt) {
+      return res.status(404).json({ error: 'Voice transcript not found in your business workspace.' });
+    }
+
+    await db.delete(voiceTranscripts).where(eq(voiceTranscripts.id, vt.id));
     return res.json({ deleted: true });
   } catch (err) {
-    return res.status(500).json({ error: err instanceof Error ? err.message : 'Delete failed' });
+    formatSafeDatabaseLog('DELETE /api/assistant/transcripts/:id', err);
+    return res.status(500).json({ error: toPublicDatabaseErrorMessage(err) });
   }
 });
 
-// 13. AI Marketing Studio (Confirmed Facts Only)
+// 13. AI Marketing Studio (Confirmed Facts Only + ai_generations audit link)
 apiRouter.post(
   '/marketing/generate',
   aiRateLimit,
   requireAuth,
-  requireBusinessRole(['owner', 'manager', 'staff', 'administrator']),
+  requireBusinessRole(['owner', 'manager', 'employee', 'staff']),
   async (req, res) => {
     const parsed = marketingGenerateSchema.safeParse(req.body);
     if (!parsed.success) {
@@ -1208,7 +2120,8 @@ apiRouter.post(
 
       let snapshot = d.productSnapshot;
       if (d.productId) {
-        const prod = await getSingleProduct(ctx.businessId!, d.productId);
+        const allProds = await getBusinessProducts(ctx.businessId!);
+        const prod = allProds.find((p) => p.id === d.productId);
         if (!prod) {
           return res.status(404).json({ error: 'Product not found in your business workspace.' });
         }
@@ -1217,7 +2130,7 @@ apiRouter.post(
           category: prod.category,
           materialsSummary: prod.materialsSummary ?? undefined,
           productionMethod: prod.productionMethod ?? undefined,
-          craftsmanshipNotes: prod.craftsmanshipNotes ?? undefined,
+          craftsmanshipNotes: d.productSnapshot?.craftsmanshipNotes ?? undefined,
           sellingPrice: Number(prod.sellingPrice),
           description: prod.description ?? undefined,
         };
@@ -1227,6 +2140,7 @@ apiRouter.post(
         return res.status(400).json({ error: 'Select a product before generating marketing content.' });
       }
 
+      const startMs = Date.now();
       const generated = await generateMarketingCopy({
         productName: snapshot.name,
         category: snapshot.category,
@@ -1241,31 +2155,142 @@ apiRouter.post(
         length: d.length,
         businessName: biz?.name || 'Local Business',
       });
+      const elapsed = Date.now() - startMs;
 
       const db = getDb();
-      const [saved] = await db
-        .insert(marketingContents)
-        .values({
-          businessId: ctx.businessId!,
-          productId: d.productId ?? null,
+      const mapped = mapMarketingChannelToDb(d.channel);
+
+      const saved = await db.transaction(async (tx) => {
+        const [gen] = await tx
+          .insert(aiGenerations)
+          .values({
+            businessId: ctx.businessId!,
+            userId: ctx.userId,
+            generationType: 'marketing_content',
+            inputPrompt: `${d.channel} (${d.language}, ${d.tone}, ${d.length}) for ${snapshot!.name}`,
+            inputData: snapshot as Record<string, unknown>,
+            generatedContent: generated.content,
+            generatedData: generated as Record<string, unknown>,
+            language: d.language,
+            aiProvider: 'gemini',
+            aiModel: 'gemini-4-hydrogen',
+            generationTimeMs: elapsed,
+            generationStatus: 'completed',
+          })
+          .returning();
+
+        const [mkt] = await tx
+          .insert(marketingContent)
+          .values({
+            businessId: ctx.businessId!,
+            productId: d.productId ?? null,
+            createdBy: ctx.userId,
+            aiGenerationId: gen.id,
+            title: generated.title,
+            contentType: mapped.contentType,
+            platform: mapped.platform,
+            content: generated.content,
+            language: d.language,
+            status: 'ready',
+            metadata: {
+              uiChannel: d.channel,
+              tone: d.tone,
+              length: d.length,
+              confirmedFactsOnly: true,
+            },
+          })
+          .returning();
+
+        return mkt;
+      });
+
+      return res.status(201).json({
+        marketingContent: {
+          ...saved,
           channel: d.channel,
-          language: d.language,
           tone: d.tone,
           length: d.length,
-          title: generated.title,
-          content: generated.content,
-          confirmedFactsOnly: true,
-          isSaved: true,
-          isSampleData: false,
-          createdBy: ctx.userId,
-        })
-        .returning();
-
-      return res.status(201).json({ marketingContent: saved });
+        },
+      });
     } catch (err) {
+      formatSafeDatabaseLog('POST /api/marketing/generate', err);
       return res.status(502).json({
         error: err instanceof Error ? err.message : 'Marketing generation failed.',
       });
+    }
+  },
+);
+
+apiRouter.patch(
+  '/marketing/:id',
+  requireAuth,
+  requireBusinessRole(['owner', 'manager', 'employee', 'staff']),
+  async (req, res) => {
+    if (!UUID_REGEX.test(req.params.id)) {
+      return res.status(400).json({ error: 'Invalid marketing item ID.' });
+    }
+    const parsed = marketingPatchSchema.safeParse(req.body);
+    if (!parsed.success) {
+      return res.status(400).json({ error: parsed.error.issues[0]?.message || 'Invalid update' });
+    }
+    try {
+      const ctx = req.authContext!;
+      const db = getDb();
+      const d = parsed.data;
+      const [updated] = await db
+        .update(marketingContent)
+        .set({
+          ...(d.title !== undefined ? { title: d.title } : {}),
+          ...(d.content !== undefined ? { content: d.content } : {}),
+          ...(d.status !== undefined ? { status: d.status } : {}),
+          updatedAt: new Date(),
+        })
+        .where(
+          and(
+            eq(marketingContent.id, req.params.id),
+            eq(marketingContent.businessId, ctx.businessId!),
+          ),
+        )
+        .returning();
+
+      if (!updated) {
+        return res.status(404).json({ error: 'Marketing item not found.' });
+      }
+      return res.json({ marketingContent: updated });
+    } catch (err) {
+      formatSafeDatabaseLog('PATCH /api/marketing/:id', err);
+      return res.status(500).json({ error: toPublicDatabaseErrorMessage(err) });
+    }
+  },
+);
+
+apiRouter.delete(
+  '/marketing/:id',
+  requireAuth,
+  requireBusinessRole(['owner', 'manager']),
+  async (req, res) => {
+    if (!UUID_REGEX.test(req.params.id)) {
+      return res.status(400).json({ error: 'Invalid marketing item ID.' });
+    }
+    try {
+      const ctx = req.authContext!;
+      const db = getDb();
+      const [deleted] = await db
+        .delete(marketingContent)
+        .where(
+          and(
+            eq(marketingContent.id, req.params.id),
+            eq(marketingContent.businessId, ctx.businessId!),
+          ),
+        )
+        .returning();
+      if (!deleted) {
+        return res.status(404).json({ error: 'Marketing item not found.' });
+      }
+      return res.json({ deleted: true });
+    } catch (err) {
+      formatSafeDatabaseLog('DELETE /api/marketing/:id', err);
+      return res.status(500).json({ error: toPublicDatabaseErrorMessage(err) });
     }
   },
 );
@@ -1274,7 +2299,7 @@ apiRouter.post(
 apiRouter.post(
   '/catalogues',
   requireAuth,
-  requireBusinessRole(['owner', 'manager', 'administrator']),
+  requireBusinessRole(['owner', 'manager']),
   async (req, res) => {
     const parsed = catalogueSchema.safeParse(req.body);
     if (!parsed.success) {
@@ -1291,41 +2316,138 @@ apiRouter.post(
         .slice(0, 40);
       const slug = `${slugBase || 'catalogue'}-${crypto.randomBytes(3).toString('hex')}`;
 
-      const [cat] = await db
-        .insert(catalogues)
-        .values({
-          businessId: ctx.businessId!,
-          title: d.title,
-          subtitle: d.subtitle ?? null,
-          slug,
-          styleVariant: d.styleVariant,
-          isPublic: d.isPublic,
-          includeContactInfo: d.includeContactInfo,
-          includeBusinessAddress: d.includeBusinessAddress,
-          isSampleData: false,
-        })
-        .returning();
-
-      for (let i = 0; i < d.productIds.length; i++) {
-        const prod = await getSingleProduct(ctx.businessId!, d.productIds[i]);
-        if (prod) {
-          await db.insert(catalogueProducts).values({
+      const { cat, validProductIds } = await db.transaction(async (tx) => {
+        const [createdCat] = await tx
+          .insert(catalogues)
+          .values({
             businessId: ctx.businessId!,
-            catalogueId: cat.id,
-            productId: prod.id,
-            sortOrder: i,
+            createdBy: ctx.userId,
+            title: d.title,
+            description: d.subtitle ?? null,
+            slug,
+            status: d.isPublic ? 'published' : 'draft',
+            isPublic: d.isPublic,
+            showPrices: true,
+            showBusinessContact: d.includeContactInfo,
+            publishedAt: d.isPublic ? new Date() : null,
+            themeSettings: {
+              styleVariant: d.styleVariant,
+              includeBusinessAddress: d.includeBusinessAddress,
+            },
+          })
+          .returning();
+
+        const ownedProds = await tx
+          .select({ id: products.id })
+          .from(products)
+          .where(and(eq(products.businessId, ctx.businessId!), inArray(products.id, d.productIds)));
+
+        const ownedSet = new Set(ownedProds.map((p) => p.id));
+        const validIds = d.productIds.filter((id) => ownedSet.has(id));
+
+        for (let i = 0; i < validIds.length; i++) {
+          await tx.insert(catalogueItems).values({
+            catalogueId: createdCat.id,
+            productId: validIds[i],
+            displayOrder: i,
+            isVisible: true,
           });
         }
-      }
 
-      return res.status(201).json({ catalogue: { ...cat, productIds: d.productIds } });
+        return { cat: createdCat, validProductIds: validIds };
+      });
+
+      await logAudit({
+        businessId: ctx.businessId,
+        userId: ctx.userId,
+        action: d.isPublic ? 'publish' : 'create',
+        entityType: 'catalogue',
+        entityId: cat.id,
+        description: `Created catalogue ${cat.title}`,
+        ipAddress: req.ip,
+      });
+
+      return res.status(201).json({
+        catalogue: {
+          ...cat,
+          subtitle: cat.description,
+          styleVariant: d.styleVariant,
+          includeContactInfo: cat.showBusinessContact,
+          includeBusinessAddress: d.includeBusinessAddress,
+          productIds: validProductIds,
+        },
+      });
     } catch (err) {
-      return res.status(500).json({ error: err instanceof Error ? err.message : 'Failed to create catalogue' });
+      formatSafeDatabaseLog('POST /api/catalogues', err);
+      return res.status(500).json({ error: toPublicDatabaseErrorMessage(err) });
     }
   },
 );
 
-// 15. Private Supabase Storage Upload & Signed URL Access (Server-Only Secret Key + Business Isolation)
+apiRouter.delete(
+  '/catalogues/:id',
+  requireAuth,
+  requireBusinessRole(['owner', 'manager']),
+  async (req, res) => {
+    if (!UUID_REGEX.test(req.params.id)) {
+      return res.status(400).json({ error: 'Invalid catalogue ID.' });
+    }
+    try {
+      const ctx = req.authContext!;
+      const db = getDb();
+      const [deleted] = await db
+        .delete(catalogues)
+        .where(and(eq(catalogues.id, req.params.id), eq(catalogues.businessId, ctx.businessId!)))
+        .returning();
+      if (!deleted) {
+        return res.status(404).json({ error: 'Catalogue not found.' });
+      }
+      return res.json({ deleted: true });
+    } catch (err) {
+      formatSafeDatabaseLog('DELETE /api/catalogues/:id', err);
+      return res.status(500).json({ error: toPublicDatabaseErrorMessage(err) });
+    }
+  },
+);
+
+// Notifications mark-as-read
+apiRouter.patch(
+  '/notifications/:id/read',
+  requireAuth,
+  requireBusinessRole(),
+  async (req, res) => {
+    if (!UUID_REGEX.test(req.params.id)) {
+      return res.status(400).json({ error: 'Invalid notification ID.' });
+    }
+    try {
+      const ctx = req.authContext!;
+      const db = getDb();
+      const [updated] = await db
+        .update(notifications)
+        .set({
+          isRead: true,
+          readAt: new Date(),
+          updatedAt: new Date(),
+        })
+        .where(
+          and(
+            eq(notifications.id, req.params.id),
+            eq(notifications.businessId, ctx.businessId!),
+          ),
+        )
+        .returning();
+      if (!updated) {
+        return res.status(404).json({ error: 'Notification not found.' });
+      }
+      return res.json({ notification: updated });
+    } catch (err) {
+      formatSafeDatabaseLog('PATCH /api/notifications/:id/read', err);
+      return res.status(500).json({ error: toPublicDatabaseErrorMessage(err) });
+    }
+  },
+);
+
+// 15. Private Supabase Storage Upload, Document Listing & Signed URL Access (Server-Only Secret Key + Business Isolation)
 const ALLOWED_BUCKETS = new Set(['product-images', 'business-documents']);
 const ALLOWED_MIME_TYPES: Record<string, string[]> = {
   'product-images': ['image/jpeg', 'image/png', 'image/webp'],
@@ -1339,7 +2461,7 @@ const MAX_SIZE_BYTES: Record<string, number> = {
 apiRouter.post(
   '/storage/upload',
   requireAuth,
-  requireBusinessRole(['owner', 'manager', 'staff', 'administrator']),
+  requireBusinessRole(['owner', 'manager', 'employee', 'staff']),
   async (req, res) => {
     try {
       const ctx = req.authContext!;
@@ -1358,9 +2480,9 @@ apiRouter.post(
       }
 
       const buffer = Buffer.from(base64Data, 'base64');
-      if (buffer.byteLength > MAX_SIZE_BYTES[bucket]) {
+      if (buffer.byteLength === 0 || buffer.byteLength > MAX_SIZE_BYTES[bucket]) {
         return res.status(400).json({
-          error: `File too large. Maximum size is ${Math.round(MAX_SIZE_BYTES[bucket] / (1024 * 1024))} MB.`,
+          error: `File size invalid. Maximum size is ${Math.round(MAX_SIZE_BYTES[bucket] / (1024 * 1024))} MB.`,
         });
       }
 
@@ -1390,19 +2512,18 @@ apiRouter.post(
         return res.status(502).json({ error: signErr.message });
       }
 
-      if (bucket === 'product-images' && typeof productId === 'string') {
+      if (bucket === 'product-images' && typeof productId === 'string' && UUID_REGEX.test(productId)) {
         const prod = await getSingleProduct(ctx.businessId!, productId);
         if (prod) {
           const db = getDb();
           await db.insert(productImages).values({
-            businessId: ctx.businessId!,
             productId: prod.id,
-            storageBucket: bucket,
             storagePath,
+            fileName: typeof fileName === 'string' ? fileName.slice(0, 120) : null,
+            fileType: mimeType,
+            fileSize: buffer.byteLength,
             altText: prod.name,
             isPrimary: true,
-            mimeType,
-            sizeBytes: buffer.byteLength,
           });
         }
       }
@@ -1419,6 +2540,48 @@ apiRouter.post(
   },
 );
 
+apiRouter.get('/storage/documents', requireAuth, requireBusinessRole(), async (req, res) => {
+  try {
+    const ctx = req.authContext!;
+    const supabaseAdmin = createSupabaseAdminClient();
+    const { data: files, error } = await supabaseAdmin.storage
+      .from('business-documents')
+      .list(ctx.businessId!, { limit: 50, sortBy: { column: 'created_at', order: 'desc' } });
+
+    if (error) {
+      return res.status(502).json({ error: error.message });
+    }
+
+    const validFiles = (files ?? []).filter((f) => f.name && !f.name.startsWith('.'));
+    const paths = validFiles.map((f) => `${ctx.businessId}/${f.name}`);
+    const signedUrls = new Map<string, string>();
+    if (paths.length > 0) {
+      const { data: signed } = await supabaseAdmin.storage
+        .from('business-documents')
+        .createSignedUrls(paths, 3600);
+      for (const s of signed ?? []) {
+        if (s.path && s.signedUrl) signedUrls.set(s.path, s.signedUrl);
+      }
+    }
+
+    return res.json({
+      documents: validFiles.map((f) => {
+        const fullPath = `${ctx.businessId}/${f.name}`;
+        return {
+          name: f.name,
+          storagePath: fullPath,
+          signedUrl: signedUrls.get(fullPath) || undefined,
+          sizeBytes: (f.metadata as Record<string, unknown> | null)?.size as number | undefined,
+          mimeType: (f.metadata as Record<string, unknown> | null)?.mimetype as string | undefined,
+          createdAt: f.created_at,
+        };
+      }),
+    });
+  } catch (err) {
+    return res.status(500).json({ error: err instanceof Error ? err.message : 'Failed to list documents' });
+  }
+});
+
 apiRouter.get('/storage/signed-url', requireAuth, requireBusinessRole(), async (req, res) => {
   try {
     const ctx = req.authContext!;
@@ -1428,9 +2591,9 @@ apiRouter.get('/storage/signed-url', requireAuth, requireBusinessRole(), async (
     if (!ALLOWED_BUCKETS.has(bucket)) {
       return res.status(400).json({ error: 'Invalid bucket.' });
     }
-    if (!storagePath.startsWith(`${ctx.businessId}/`)) {
+    if (!isSafeBusinessStoragePath(ctx.businessId!, storagePath)) {
       return res.status(403).json({
-        error: 'Forbidden: Storage object does not belong to your business.',
+        error: 'Forbidden: Storage object does not belong to your business or has an invalid path.',
       });
     }
 
@@ -1451,7 +2614,7 @@ apiRouter.get('/storage/signed-url', requireAuth, requireBusinessRole(), async (
 apiRouter.delete(
   '/storage/object',
   requireAuth,
-  requireBusinessRole(['owner', 'manager', 'administrator']),
+  requireBusinessRole(['owner', 'manager']),
   async (req, res) => {
     try {
       const ctx = req.authContext!;
@@ -1459,7 +2622,7 @@ apiRouter.delete(
       if (!ALLOWED_BUCKETS.has(bucket) || typeof storagePath !== 'string') {
         return res.status(400).json({ error: 'Invalid bucket or storagePath.' });
       }
-      if (!storagePath.startsWith(`${ctx.businessId}/`)) {
+      if (!isSafeBusinessStoragePath(ctx.businessId!, storagePath)) {
         return res.status(403).json({ error: 'Forbidden: Cannot delete another business’s file.' });
       }
 
@@ -1469,15 +2632,24 @@ apiRouter.delete(
         return res.status(502).json({ error: error.message });
       }
 
-      const db = getDb();
-      await db
-        .delete(productImages)
-        .where(
-          and(
-            eq(productImages.businessId, ctx.businessId!),
-            eq(productImages.storagePath, storagePath),
-          ),
-        );
+      if (bucket === 'product-images') {
+        const db = getDb();
+        const bizProds = await db
+          .select({ id: products.id })
+          .from(products)
+          .where(eq(products.businessId, ctx.businessId!));
+        const prodIds = bizProds.map((p) => p.id);
+        if (prodIds.length > 0) {
+          await db
+            .delete(productImages)
+            .where(
+              and(
+                inArray(productImages.productId, prodIds),
+                eq(productImages.storagePath, storagePath),
+              ),
+            );
+        }
+      }
 
       return res.json({ deleted: true });
     } catch (err) {

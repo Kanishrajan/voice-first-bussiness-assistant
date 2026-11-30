@@ -137,8 +137,8 @@ export function LoginPage() {
             <div className="mt-4">
               <StatusNotice
                 tone="warning"
-                title="Supabase Credentials Missing"
-                message={`Set ${missingVars.join(' and ')} to enable live Supabase login.`}
+                title="Supabase configuration not set."
+                message={`Set ${missingVars.join(' and ')} to enable live Supabase login. You can still preview the sample workshop below.`}
               />
             </div>
           )}
@@ -321,7 +321,7 @@ export function RegisterPage() {
             <div className="mt-4">
               <StatusNotice
                 tone="warning"
-                title="Supabase Credentials Missing"
+                title="Supabase configuration not set."
                 message={`Set ${missingVars.join(' and ')} to enable registration.`}
               />
             </div>
@@ -444,6 +444,15 @@ export function ForgotPasswordPage() {
           <p className="text-sm text-[#4A4A45] mt-1">
             We will send a secure password reset link via Supabase Auth.
           </p>
+          {!supabase && (
+            <div className="mt-4">
+              <StatusNotice
+                tone="warning"
+                title="Supabase configuration not set."
+                message="This feature requires API configuration (NEXT_PUBLIC_SUPABASE_URL and NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY)."
+              />
+            </div>
+          )}
           {error && <div className="mt-4"><StatusNotice tone="error" title="Error" message={error} /></div>}
           {sent && (
             <div className="mt-4">

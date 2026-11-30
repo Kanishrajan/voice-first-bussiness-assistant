@@ -2,7 +2,7 @@ import React, { useEffect, useState } from 'react';
 import { useParams } from 'react-router-dom';
 import { QRCodeSVG } from 'qrcode.react';
 import { jsPDF } from 'jspdf';
-import { Download, ExternalLink, Share2 } from 'lucide-react';
+import { Download, ExternalLink, Share2, Trash2 } from 'lucide-react';
 import { AppShell } from '../../components/layout/AppShell';
 import { PublicLayout } from '../../components/layout/PublicLayout';
 import {
@@ -22,6 +22,7 @@ export function CatalogueStudioPage() {
   const catalogues = workspace?.catalogues ?? [];
 
   const [title, setTitle] = useState(`${biz?.name || 'Workshop'} Heritage Catalogue`);
+  const [titleTouched, setTitleTouched] = useState(false);
   const [subtitle, setSubtitle] = useState('Direct workshop pricing in INR');
   const [styleVariant, setStyleVariant] = useState<'brutalist_grid' | 'artisan_editorial' | 'compact_wholesale'>('brutalist_grid');
   const [isPublic, setIsPublic] = useState(true);
@@ -31,13 +32,19 @@ export function CatalogueStudioPage() {
   const [feedback, setFeedback] = useState<{ tone: 'success' | 'error'; msg: string } | null>(null);
 
   useEffect(() => {
+    if (!titleTouched && biz?.name) {
+      setTitle(`${biz.name} Heritage Catalogue`);
+    }
+  }, [biz?.name, titleTouched]);
+
+  useEffect(() => {
     if (selectedIds.length === 0 && products.length > 0) {
       setSelectedIds(products.map((p) => p.id));
     }
   }, [products, selectedIds.length]);
 
-  const activeSlug = catalogues[0]?.slug || 'madurai-handcraft-sample-2026';
-  const shareUrl = `${window.location.origin}/catalogue/share/${activeSlug}`;
+  const activeSlug = catalogues[0]?.slug || (workspace?.isSampleData ? 'madurai-handcraft-sample-2026' : '');
+  const shareUrl = activeSlug ? `${window.location.origin}/catalogue/share/${activeSlug}` : '';
 
   const selectedProducts = products.filter((p) => selectedIds.includes(p.id));
 
@@ -45,6 +52,10 @@ export function CatalogueStudioPage() {
     e.preventDefault();
     if (!session || !activeBusinessId) {
       setFeedback({ tone: 'error', msg: 'Sign in to publish persistent shareable catalogues.' });
+      return;
+    }
+    if (selectedIds.length === 0) {
+      setFeedback({ tone: 'error', msg: 'Select at least one product to include.' });
       return;
     }
     try {
@@ -66,6 +77,21 @@ export function CatalogueStudioPage() {
       await refreshWorkspace();
     } catch (err) {
       setFeedback({ tone: 'error', msg: err instanceof Error ? err.message : 'Save failed' });
+    }
+  };
+
+  const handleDeleteCatalogue = async (id: string) => {
+    if (!session || !activeBusinessId) return;
+    try {
+      await apiFetch(`/api/catalogues/${id}`, {
+        method: 'DELETE',
+        accessToken: session.access_token,
+        businessId: activeBusinessId,
+      });
+      setFeedback({ tone: 'success', msg: 'Deleted catalogue.' });
+      await refreshWorkspace();
+    } catch (err) {
+      setFeedback({ tone: 'error', msg: err instanceof Error ? err.message : 'Delete failed' });
     }
   };
 
@@ -132,7 +158,19 @@ export function CatalogueStudioPage() {
                 type="text"
                 required
                 value={title}
-                onChange={(e) => setTitle(e.target.value)}
+                onChange={(e) => {
+                  setTitleTouched(true);
+                  setTitle(e.target.value);
+                }}
+                className="w-full border-2 border-[#171717] px-3 py-2 text-sm"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-bold mb-1">Subtitle</label>
+              <input
+                type="text"
+                value={subtitle}
+                onChange={(e) => setSubtitle(e.target.value)}
                 className="w-full border-2 border-[#171717] px-3 py-2 text-sm"
               />
             </div>
@@ -197,21 +235,66 @@ export function CatalogueStudioPage() {
             </BrutalistButton>
           </form>
 
-          <div className="border-t-2 border-[#171717] pt-4 flex items-center gap-4">
-            <div className="p-2 border-2 border-[#171717] bg-white">
-              <QRCodeSVG value={shareUrl} size={84} />
-            </div>
-            <div className="min-w-0 flex-1 space-y-1">
-              <p className="text-xs font-bold">Shareable Catalogue Link</p>
-              <p className="text-xs font-mono truncate text-[#4A4A45]">{shareUrl}</p>
-              <a
-                href={`/catalogue/share/${activeSlug}`}
-                className="inline-flex items-center gap-1 text-xs font-bold text-[#252A52] underline"
-              >
-                Open Public View <ExternalLink className="w-3 h-3" />
-              </a>
-            </div>
+          <div className="border-t-2 border-[#171717] pt-4">
+            {shareUrl ? (
+              <div className="flex items-center gap-4">
+                <div className="p-2 border-2 border-[#171717] bg-white">
+                  <QRCodeSVG value={shareUrl} size={84} />
+                </div>
+                <div className="min-w-0 flex-1 space-y-1">
+                  <p className="text-xs font-bold">Shareable Catalogue Link</p>
+                  <p className="text-xs font-mono truncate text-[#4A4A45]">{shareUrl}</p>
+                  <a
+                    href={`/catalogue/share/${activeSlug}`}
+                    className="inline-flex items-center gap-1 text-xs font-bold text-[#252A52] underline"
+                  >
+                    Open Public View <ExternalLink className="w-3 h-3" />
+                  </a>
+                </div>
+              </div>
+            ) : (
+              <p className="text-xs text-[#4A4A45]">
+                No published catalogue link yet. Click <strong>Save &amp; Generate Share Link</strong> above to publish your first QR catalogue.
+              </p>
+            )}
           </div>
+
+          {catalogues.length > 0 && (
+            <div className="border-t border-[#171717]/15 pt-3 space-y-2">
+              <p className="text-xs font-bold">Published Catalogues ({catalogues.length})</p>
+              {catalogues.map((c) => (
+                <div
+                  key={c.id}
+                  className="flex items-center justify-between gap-2 text-xs bg-[#F8F7F2] border border-[#171717]/20 p-2"
+                >
+                  <div className="min-w-0">
+                    <p className="font-bold truncate">{c.title}</p>
+                    <p className="text-[#4A4A45] font-mono">
+                      {c.isPublic ? 'Public' : 'Private'} · {c.viewCount} views
+                    </p>
+                  </div>
+                  <div className="flex items-center gap-2 shrink-0">
+                    <a
+                      href={`/catalogue/share/${c.slug}`}
+                      className="text-xs font-bold underline text-[#252A52]"
+                    >
+                      View
+                    </a>
+                    {session && (
+                      <button
+                        type="button"
+                        aria-label={`Delete ${c.title}`}
+                        onClick={() => void handleDeleteCatalogue(c.id)}
+                        className="p-1 text-[#991B1B] hover:bg-[#FEE2E2] cursor-pointer"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
+                    )}
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
         </BrutalistPanel>
 
         <div className="lg:col-span-7">
@@ -223,23 +306,26 @@ export function CatalogueStudioPage() {
             </div>
 
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-              {selectedProducts.map((p) => (
-                <div key={p.id} className="border-2 border-[#171717] p-3 bg-[#F8F7F2] space-y-2">
-                  {(p.imageUrl || p.images?.[0]?.localAssetUrl) && (
-                    <img
-                      src={p.imageUrl || p.images?.[0]?.localAssetUrl || ''}
-                      alt={p.name}
-                      referrerPolicy="no-referrer"
-                      className="w-full h-36 object-cover border border-[#171717]"
-                    />
-                  )}
-                  <p className="text-xs text-[#4A4A45]">{p.category}</p>
-                  <p className="font-bold text-sm">{p.name}</p>
-                  <p className="font-mono tabular-nums font-bold text-base text-[#252A52]">
-                    {formatINR(p.sellingPrice)}
-                  </p>
-                </div>
-              ))}
+              {selectedProducts.map((p) => {
+                const img = p.images?.[0]?.signedUrl || p.imageUrl || p.images?.[0]?.localAssetUrl || '';
+                return (
+                  <div key={p.id} className="border-2 border-[#171717] p-3 bg-[#F8F7F2] space-y-2">
+                    {img && (
+                      <img
+                        src={img}
+                        alt={p.name}
+                        referrerPolicy="no-referrer"
+                        className="w-full h-36 object-cover border border-[#171717]"
+                      />
+                    )}
+                    <p className="text-xs text-[#4A4A45]">{p.category}</p>
+                    <p className="font-bold text-sm">{p.name}</p>
+                    <p className="font-mono tabular-nums font-bold text-base text-[#252A52]">
+                      {formatINR(p.sellingPrice)}
+                    </p>
+                  </div>
+                );
+              })}
             </div>
           </BrutalistPanel>
         </div>
@@ -254,7 +340,15 @@ export function PublicCatalogueViewPage() {
     isSampleData: boolean;
     catalogue: { title: string; subtitle?: string };
     business: { name: string; city?: string; state?: string; phone?: string; email?: string; address?: string };
-    products: Array<{ id: string; name: string; category: string; description?: string; sellingPrice: number; imageUrl?: string; images?: Array<{ localAssetUrl?: string }> }>;
+    products: Array<{
+      id: string;
+      name: string;
+      category: string;
+      description?: string;
+      sellingPrice: number;
+      imageUrl?: string;
+      images?: Array<{ signedUrl?: string | null; localAssetUrl?: string | null }>;
+    }>;
   } | null>(null);
   const [error, setError] = useState<string | null>(null);
 
@@ -286,11 +380,14 @@ export function PublicCatalogueViewPage() {
                   {data.business.phone} {data.business.email ? `· ${data.business.email}` : ''}
                 </p>
               )}
+              {data.business.address && (
+                <p className="text-xs text-[#4A4A45] mt-1">{data.business.address}</p>
+              )}
             </BrutalistPanel>
 
             <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
               {data.products.map((p) => {
-                const img = p.imageUrl || p.images?.[0]?.localAssetUrl;
+                const img = p.images?.[0]?.signedUrl || p.imageUrl || p.images?.[0]?.localAssetUrl;
                 return (
                   <BrutalistPanel key={p.id} className="space-y-3">
                     {img && (

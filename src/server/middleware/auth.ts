@@ -5,9 +5,11 @@ import {
   getMissingServerSupabaseEnvVars,
 } from '../../lib/supabase/server.ts';
 import { getDb, getMissingDatabaseEnvVars } from '../../db/index.ts';
-import { businesses, businessMembers, profiles } from '../../db/schema.ts';
+import { businesses, businessMembers } from '../../db/schema.ts';
+import { ensureUserProfile } from '../services/profileService.ts';
+import { formatSafeDatabaseLog, toPublicDatabaseErrorMessage } from '../utils/pgError.ts';
 
-export type BusinessRole = 'owner' | 'manager' | 'staff' | 'administrator';
+export type BusinessRole = 'owner' | 'manager' | 'employee' | 'staff';
 
 export interface AuthContext {
   userId: string;
@@ -94,19 +96,20 @@ export async function requireAuth(req: Request, res: Response, next: NextFunctio
 
     const db = getDb();
 
-    // Ensure profile row exists in PostgreSQL
-    await db
-      .insert(profiles)
-      .values({
-        id: user.id,
-        email: user.email ?? '',
-        fullName:
-          (user.user_metadata?.full_name as string | undefined) ||
-          (user.user_metadata?.name as string | undefined) ||
-          '',
-        avatarUrl: (user.user_metadata?.avatar_url as string | undefined) || null,
-      })
-      .onConflictDoNothing();
+    // Ensure profile row exists in PostgreSQL (select-first, explicit optional values, RLS-safe)
+    const resolvedFullName =
+      (user.user_metadata?.full_name as string | undefined) ||
+      (user.user_metadata?.name as string | undefined) ||
+      '';
+    const resolvedAvatarUrl =
+      (user.user_metadata?.avatar_url as string | undefined) || null;
+
+    await ensureUserProfile({
+      userId: user.id,
+      email: user.email ?? '',
+      fullName: resolvedFullName,
+      avatarUrl: resolvedAvatarUrl,
+    });
 
     const requestedBusinessId = req.header('x-business-id')?.trim();
 
@@ -121,6 +124,7 @@ export async function requireAuth(req: Request, res: Response, next: NextFunctio
           and(
             eq(businessMembers.userId, user.id),
             eq(businessMembers.businessId, requestedBusinessId),
+            eq(businessMembers.invitationStatus, 'active'),
           ),
         )
         .limit(1);
@@ -147,7 +151,12 @@ export async function requireAuth(req: Request, res: Response, next: NextFunctio
       const [firstMembership] = await db
         .select()
         .from(businessMembers)
-        .where(eq(businessMembers.userId, user.id))
+        .where(
+          and(
+            eq(businessMembers.userId, user.id),
+            eq(businessMembers.invitationStatus, 'active'),
+          ),
+        )
         .limit(1);
 
       if (firstMembership) {
@@ -181,13 +190,16 @@ export async function requireAuth(req: Request, res: Response, next: NextFunctio
 
     return next();
   } catch (err) {
-    const message = err instanceof Error ? err.message : 'Authentication verification failed.';
-    return res.status(500).json({ error: message });
+    const pg = formatSafeDatabaseLog('requireAuth', err);
+    return res.status(500).json({
+      error: toPublicDatabaseErrorMessage(err),
+      code: pg.code,
+    });
   }
 }
 
 export function requireBusinessRole(
-  allowedRoles: BusinessRole[] = ['owner', 'manager', 'staff', 'administrator'],
+  allowedRoles: BusinessRole[] = ['owner', 'manager', 'employee', 'staff'],
 ) {
   return (req: Request, res: Response, next: NextFunction) => {
     const ctx = req.authContext;

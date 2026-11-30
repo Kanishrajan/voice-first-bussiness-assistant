@@ -1,5 +1,5 @@
 import React, { useMemo, useState } from 'react';
-import { Plus, Search, ShoppingBag, Trash2, Upload } from 'lucide-react';
+import { Layers, Plus, Search, ShoppingBag, Trash2, Upload } from 'lucide-react';
 import { AppShell } from '../../components/layout/AppShell';
 import {
   BrutalistButton,
@@ -21,17 +21,27 @@ export function ProductsPage({ defaultCreateOpen = false }: { defaultCreateOpen?
   const [signedUrls, setSignedUrls] = useState<Record<string, string>>({});
   const [busy, setBusy] = useState(false);
   const [feedback, setFeedback] = useState<{ tone: 'success' | 'error'; msg: string } | null>(null);
+  const [bomTargetId, setBomTargetId] = useState<string | null>(null);
+  const [bomForm, setBomForm] = useState({
+    materialName: '',
+    quantity: 1,
+    unit: 'kg',
+    costPerUnit: 0,
+    supplierName: '',
+  });
 
   const [form, setForm] = useState({
     name: '',
     sku: '',
     category: 'Brassware',
+    unit: 'piece',
     materialsSummary: '',
     productionMethod: '',
     description: '',
     unitCost: 0,
     sellingPrice: 0,
     stockQuantity: 10,
+    minimumStockLevel: 5,
     primarySupplierId: '',
   });
 
@@ -56,18 +66,37 @@ export function ProductsPage({ defaultCreateOpen = false }: { defaultCreateOpen?
     });
   }, [products, categoryFilter, search]);
 
+  const resetForm = () => {
+    setForm({
+      name: '',
+      sku: '',
+      category: 'Brassware',
+      unit: 'piece',
+      materialsSummary: '',
+      productionMethod: '',
+      description: '',
+      unitCost: 0,
+      sellingPrice: 0,
+      stockQuantity: 10,
+      minimumStockLevel: 5,
+      primarySupplierId: '',
+    });
+  };
+
   const openEdit = (p: ProductItem) => {
     setEditing(p);
     setForm({
       name: p.name,
       sku: p.sku || '',
       category: p.category,
+      unit: p.unit || 'piece',
       materialsSummary: p.materialsSummary || '',
       productionMethod: p.productionMethod || '',
       description: p.description || '',
       unitCost: p.unitCost,
       sellingPrice: p.sellingPrice,
       stockQuantity: p.stockQuantity,
+      minimumStockLevel: p.minimumStockLevel ?? 5,
       primarySupplierId: p.primarySupplierId || '',
     });
     setShowForm(true);
@@ -84,6 +113,7 @@ export function ProductsPage({ defaultCreateOpen = false }: { defaultCreateOpen?
     try {
       const payload = {
         ...form,
+        status: editing?.status || 'active',
         primarySupplierId: form.primarySupplierId || null,
       };
       if (editing) {
@@ -105,11 +135,34 @@ export function ProductsPage({ defaultCreateOpen = false }: { defaultCreateOpen?
       }
       setShowForm(false);
       setEditing(null);
+      resetForm();
       await refreshWorkspace();
     } catch (err) {
       setFeedback({ tone: 'error', msg: err instanceof Error ? err.message : 'Save failed' });
     } finally {
       setBusy(false);
+    }
+  };
+
+  const handleAddBomMaterial = async (e: React.FormEvent, productId: string) => {
+    e.preventDefault();
+    if (!session || !activeBusinessId) {
+      setFeedback({ tone: 'error', msg: 'Sign in to add bill-of-materials items.' });
+      return;
+    }
+    try {
+      await apiFetch(`/api/products/${productId}/materials`, {
+        method: 'POST',
+        accessToken: session.access_token,
+        businessId: activeBusinessId,
+        body: JSON.stringify(bomForm),
+      });
+      setBomForm({ materialName: '', quantity: 1, unit: 'kg', costPerUnit: 0, supplierName: '' });
+      setBomTargetId(null);
+      setFeedback({ tone: 'success', msg: 'Added bill-of-materials item.' });
+      await refreshWorkspace();
+    } catch (err) {
+      setFeedback({ tone: 'error', msg: err instanceof Error ? err.message : 'Failed to add material' });
     }
   };
 
@@ -194,6 +247,7 @@ export function ProductsPage({ defaultCreateOpen = false }: { defaultCreateOpen?
           <BrutalistButton
             onClick={() => {
               setEditing(null);
+              resetForm();
               setShowForm(!showForm);
             }}
           >
@@ -261,15 +315,38 @@ export function ProductsPage({ defaultCreateOpen = false }: { defaultCreateOpen?
                 className="w-full border-2 border-[#171717] px-3 py-2 text-sm font-mono tabular-nums"
               />
             </div>
-            <div>
-              <label className="block text-xs font-bold mb-1">Stock Quantity</label>
-              <input
-                type="number"
-                min={0}
-                value={form.stockQuantity}
-                onChange={(e) => setForm({ ...form, stockQuantity: Number(e.target.value) })}
-                className="w-full border-2 border-[#171717] px-3 py-2 text-sm font-mono tabular-nums"
-              />
+            <div className="grid grid-cols-3 gap-2">
+              <div>
+                <label className="block text-xs font-bold mb-1">Stock Qty</label>
+                <input
+                  type="number"
+                  min={0}
+                  value={form.stockQuantity}
+                  onChange={(e) => setForm({ ...form, stockQuantity: Number(e.target.value) })}
+                  className="w-full border-2 border-[#171717] px-3 py-2 text-sm font-mono tabular-nums"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-bold mb-1">Min Alert</label>
+                <input
+                  type="number"
+                  min={0}
+                  value={form.minimumStockLevel}
+                  onChange={(e) => setForm({ ...form, minimumStockLevel: Number(e.target.value) })}
+                  className="w-full border-2 border-[#171717] px-3 py-2 text-sm font-mono tabular-nums"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-bold mb-1">Unit</label>
+                <input
+                  type="text"
+                  required
+                  value={form.unit}
+                  onChange={(e) => setForm({ ...form, unit: e.target.value })}
+                  placeholder="piece"
+                  className="w-full border-2 border-[#171717] px-3 py-2 text-sm"
+                />
+              </div>
             </div>
             <div>
               <label className="block text-xs font-bold mb-1">Primary Supplier</label>
@@ -357,7 +434,11 @@ export function ProductsPage({ defaultCreateOpen = false }: { defaultCreateOpen?
                 ? (((p.sellingPrice - p.unitCost) / p.sellingPrice) * 100).toFixed(1)
                 : '0.0';
             const imgSrc =
-              signedUrls[p.id] || p.imageUrl || p.images?.[0]?.localAssetUrl || null;
+              signedUrls[p.id] ||
+              p.images?.[0]?.signedUrl ||
+              p.imageUrl ||
+              p.images?.[0]?.localAssetUrl ||
+              null;
 
             return (
               <BrutalistPanel key={p.id} className="flex flex-col justify-between gap-4">
@@ -376,9 +457,16 @@ export function ProductsPage({ defaultCreateOpen = false }: { defaultCreateOpen?
                   </div>
 
                   <div>
-                    <p className="text-xs text-[#4A4A45]">
-                      {p.category} · Stock: {p.stockQuantity} · {p.status.replace(/_/g, ' ')}
-                    </p>
+                    <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-[#4A4A45]">
+                      <span>
+                        {p.category} · Stock: {p.stockQuantity} {p.unit || 'piece'} · {p.status}
+                      </span>
+                      {p.needsPriceReview && (
+                        <span className="font-bold text-[#B65C3B] border border-[#B65C3B] px-1.5 py-0.5 bg-[#FDF4EC]">
+                          Price Review Suggested
+                        </span>
+                      )}
+                    </div>
                     <h3 className="text-lg font-bold text-[#171717] mt-1">{p.name}</h3>
                     {p.description && (
                       <p className="text-xs text-[#40403C] mt-1 line-clamp-2">{p.description}</p>
@@ -401,6 +489,70 @@ export function ProductsPage({ defaultCreateOpen = false }: { defaultCreateOpen?
                       <p className="font-mono tabular-nums font-bold text-[#536B4E]">{margin}%</p>
                     </div>
                   </div>
+
+                  {(p.materials?.length ?? 0) > 0 && (
+                    <div className="text-xs space-y-1 bg-[#F8F7F2] border border-[#171717]/20 p-2">
+                      <p className="font-bold text-[#171717]">Materials:</p>
+                      {p.materials!.map((m) => (
+                        <p key={m.id} className="text-[#40403C]">
+                          {m.materialName} — {m.quantity} {m.unit} ({formatINR(m.costPerUnit)}/{m.unit})
+                        </p>
+                      ))}
+                    </div>
+                  )}
+
+                  {bomTargetId === p.id && (
+                    <form
+                      onSubmit={(e) => void handleAddBomMaterial(e, p.id)}
+                      className="border-2 border-[#171717] bg-[#F8F7F2] p-2.5 space-y-2 text-xs"
+                    >
+                      <p className="font-bold">Add Bill-of-Materials Item</p>
+                      <input
+                        type="text"
+                        required
+                        placeholder="Material name"
+                        value={bomForm.materialName}
+                        onChange={(e) => setBomForm({ ...bomForm, materialName: e.target.value })}
+                        className="w-full border border-[#171717] bg-white px-2 py-1"
+                      />
+                      <div className="grid grid-cols-3 gap-1.5">
+                        <input
+                          type="number"
+                          step="0.01"
+                          min={0.01}
+                          required
+                          placeholder="Qty"
+                          value={bomForm.quantity}
+                          onChange={(e) => setBomForm({ ...bomForm, quantity: Number(e.target.value) })}
+                          className="border border-[#171717] bg-white px-2 py-1 font-mono"
+                        />
+                        <input
+                          type="text"
+                          required
+                          placeholder="Unit"
+                          value={bomForm.unit}
+                          onChange={(e) => setBomForm({ ...bomForm, unit: e.target.value })}
+                          className="border border-[#171717] bg-white px-2 py-1"
+                        />
+                        <input
+                          type="number"
+                          step="0.01"
+                          min={0}
+                          required
+                          placeholder="₹/unit"
+                          value={bomForm.costPerUnit}
+                          onChange={(e) => setBomForm({ ...bomForm, costPerUnit: Number(e.target.value) })}
+                          className="border border-[#171717] bg-white px-2 py-1 font-mono"
+                        />
+                      </div>
+                      <div className="flex gap-2">
+                        <BrutalistButton type="submit" size="sm">Save</BrutalistButton>
+                        <BrutalistButton type="button" size="sm" variant="secondary" onClick={() => setBomTargetId(null)}>
+                          Cancel
+                        </BrutalistButton>
+                      </div>
+                    </form>
+                  )}
                 </div>
 
                 <div className="flex flex-wrap items-center gap-2">
@@ -410,6 +562,14 @@ export function ProductsPage({ defaultCreateOpen = false }: { defaultCreateOpen?
                   <BrutalistButton size="sm" variant="accent" onClick={() => void handleQuickSale(p)}>
                     <ShoppingBag className="w-3.5 h-3.5" />
                     <span>+1 Sale</span>
+                  </BrutalistButton>
+                  <BrutalistButton
+                    size="sm"
+                    variant="secondary"
+                    onClick={() => setBomTargetId(bomTargetId === p.id ? null : p.id)}
+                  >
+                    <Layers className="w-3.5 h-3.5" />
+                    <span>+BOM</span>
                   </BrutalistButton>
                   <label className="inline-flex items-center gap-1.5 px-3 py-1.5 border-2 border-[#171717] bg-white text-xs font-semibold cursor-pointer hover:bg-[#EEECE5]">
                     <Upload className="w-3.5 h-3.5" />

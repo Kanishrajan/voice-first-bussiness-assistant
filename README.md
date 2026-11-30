@@ -31,6 +31,7 @@ Version-controlled SQL migrations live in `src/db/migrations/`:
 
 1. `0000_initial_voicefirst_schema.sql` — All 21 normalized tables (`profiles`, `businesses`, `business_members`, `suppliers`, `inventory`, `supplier_materials`, `material_prices`, `products`, `product_images`, `product_materials`, `cost_records`, `pricing_recommendations`, `sales_records`, `conversations`, `conversation_messages`, `voice_transcripts`, `marketing_contents`, `catalogues`, `catalogue_products`, `notifications`, `audit_logs`).
 2. `0001_rls_and_storage.sql` — Enables **Row-Level Security (RLS)** on all 21 tables, creates `handle_new_user()` auth profile trigger, creates private Supabase Storage buckets (`product-images` and `business-documents`), and applies business-scoped `storage.objects` policies.
+3. `0002_ensure_profiles_schema.sql` — Non-destructive idempotent alignment of `public.profiles` columns, defaults, primary key, RLS policies, and `handle_new_user()` trigger.
 
 ### How to Apply Migrations
 
@@ -42,7 +43,7 @@ Version-controlled SQL migrations live in `src/db/migrations/`:
    ```bash
    npm run db:migrate
    ```
-   *(Alternatively, paste `src/db/migrations/0000_initial_voicefirst_schema.sql` followed by `src/db/migrations/0001_rls_and_storage.sql` into the Supabase SQL Editor and run them.)*
+   *(Alternatively, paste `0000_initial_voicefirst_schema.sql`, `0001_rls_and_storage.sql`, and `0002_ensure_profiles_schema.sql` in order into the Supabase SQL Editor and run them.)*
 
 3. Seed the clearly-labelled demonstration business (**Madurai Handcraft Works**):
    ```bash

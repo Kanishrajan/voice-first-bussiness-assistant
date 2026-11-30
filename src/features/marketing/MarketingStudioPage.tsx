@@ -1,5 +1,5 @@
-import React, { useState } from 'react';
-import { Copy, Sparkles } from 'lucide-react';
+import React, { useEffect, useState } from 'react';
+import { Copy, Sparkles, Trash2 } from 'lucide-react';
 import { AppShell } from '../../components/layout/AppShell';
 import {
   BrutalistButton,
@@ -12,7 +12,7 @@ import { apiFetch } from '../../lib/api/client';
 import type { LanguageCode } from '../../types/voicefirst';
 
 export function MarketingStudioPage() {
-  const { session, activeBusinessId, workspace, refreshWorkspace } = useAuth();
+  const { session, activeBusinessId, workspace, refreshWorkspace, health } = useAuth();
   const products = workspace?.products ?? [];
   const savedItems = workspace?.marketing ?? [];
 
@@ -23,7 +23,14 @@ export function MarketingStudioPage() {
   const [length, setLength] = useState<'short' | 'medium' | 'detailed'>('medium');
   const [busy, setBusy] = useState(false);
   const [draftContent, setDraftContent] = useState('');
+  const [activeMarketingId, setActiveMarketingId] = useState<string | null>(null);
   const [feedback, setFeedback] = useState<{ tone: 'success' | 'error'; msg: string } | null>(null);
+
+  useEffect(() => {
+    if (!productId && products.length > 0) {
+      setProductId(products[0].id);
+    }
+  }, [products, productId]);
 
   const handleGenerate = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -42,7 +49,7 @@ export function MarketingStudioPage() {
     setBusy(true);
     setFeedback(null);
     try {
-      const res = await apiFetch<{ marketingContent: { content: string; title: string } }>(
+      const res = await apiFetch<{ marketingContent: { id: string; content: string; title: string } }>(
         '/api/marketing/generate',
         {
           method: 'POST',
@@ -57,6 +64,7 @@ export function MarketingStudioPage() {
           }),
         },
       );
+      setActiveMarketingId(res.marketingContent.id);
       setDraftContent(res.marketingContent.content);
       setFeedback({ tone: 'success', msg: `Generated "${res.marketingContent.title}" using confirmed product facts.` });
       await refreshWorkspace();
@@ -67,6 +75,62 @@ export function MarketingStudioPage() {
     }
   };
 
+  const handleSaveEdit = async () => {
+    if (!session || !activeBusinessId || !activeMarketingId) return;
+    try {
+      await apiFetch(`/api/marketing/${activeMarketingId}`, {
+        method: 'PATCH',
+        accessToken: session.access_token,
+        businessId: activeBusinessId,
+        body: JSON.stringify({ content: draftContent, status: 'ready' }),
+      });
+      setFeedback({ tone: 'success', msg: 'Updated marketing copy in library.' });
+      await refreshWorkspace();
+    } catch (err) {
+      setFeedback({ tone: 'error', msg: err instanceof Error ? err.message : 'Update failed' });
+    }
+  };
+
+  const handleStatusChange = async (id: string, status: 'ready' | 'published' | 'archived') => {
+    if (!session || !activeBusinessId) {
+      setFeedback({ tone: 'error', msg: 'Sign in to update saved marketing items.' });
+      return;
+    }
+    try {
+      await apiFetch(`/api/marketing/${id}`, {
+        method: 'PATCH',
+        accessToken: session.access_token,
+        businessId: activeBusinessId,
+        body: JSON.stringify({ status }),
+      });
+      await refreshWorkspace();
+    } catch (err) {
+      setFeedback({ tone: 'error', msg: err instanceof Error ? err.message : 'Status update failed' });
+    }
+  };
+
+  const handleDelete = async (id: string) => {
+    if (!session || !activeBusinessId) {
+      setFeedback({ tone: 'error', msg: 'Sign in to delete saved marketing items.' });
+      return;
+    }
+    try {
+      await apiFetch(`/api/marketing/${id}`, {
+        method: 'DELETE',
+        accessToken: session.access_token,
+        businessId: activeBusinessId,
+      });
+      if (activeMarketingId === id) {
+        setActiveMarketingId(null);
+        setDraftContent('');
+      }
+      setFeedback({ tone: 'success', msg: 'Deleted marketing copy.' });
+      await refreshWorkspace();
+    } catch (err) {
+      setFeedback({ tone: 'error', msg: err instanceof Error ? err.message : 'Delete failed' });
+    }
+  };
+
   return (
     <AppShell>
       <SectionHeader
@@ -74,10 +138,18 @@ export function MarketingStudioPage() {
         subtitle="Generate WhatsApp broadcasts, Instagram captions, and catalogue descriptions strictly from confirmed product facts."
       />
 
+      {health && !health.integrations.geminiAi && (
+        <StatusNotice
+          tone="warning"
+          title="Gemini API key not configured."
+          message="This feature requires API configuration (GEMINI_API_KEY) to generate new AI marketing copy. Saved library items remain viewable."
+        />
+      )}
+
       {feedback && (
         <StatusNotice
           tone={feedback.tone}
-          title={feedback.tone === 'success' ? 'Generated' : 'Notice'}
+          title={feedback.tone === 'success' ? 'Saved' : 'Notice'}
           message={feedback.msg}
         />
       )}
@@ -173,16 +245,23 @@ export function MarketingStudioPage() {
         <div className="lg:col-span-7 space-y-6">
           {draftContent && (
             <BrutalistPanel className="space-y-3">
-              <div className="flex items-center justify-between">
+              <div className="flex items-center justify-between gap-2">
                 <h2 className="text-base font-bold">Editable Output</h2>
-                <BrutalistButton
-                  size="sm"
-                  variant="secondary"
-                  onClick={() => void navigator.clipboard.writeText(draftContent)}
-                >
-                  <Copy className="w-3.5 h-3.5" />
-                  <span>Copy</span>
-                </BrutalistButton>
+                <div className="flex items-center gap-2">
+                  {activeMarketingId && session && (
+                    <BrutalistButton size="sm" variant="primary" onClick={() => void handleSaveEdit()}>
+                      Save Edit
+                    </BrutalistButton>
+                  )}
+                  <BrutalistButton
+                    size="sm"
+                    variant="secondary"
+                    onClick={() => void navigator.clipboard.writeText(draftContent)}
+                  >
+                    <Copy className="w-3.5 h-3.5" />
+                    <span>Copy</span>
+                  </BrutalistButton>
+                </div>
               </div>
               <textarea
                 rows={5}
@@ -195,24 +274,57 @@ export function MarketingStudioPage() {
 
           <BrutalistPanel className="space-y-4">
             <h2 className="text-base font-bold">Saved Marketing Library</h2>
-            {savedItems.map((m) => (
-              <div key={m.id} className="border-t border-[#171717]/15 pt-3 space-y-1.5">
-                <div className="flex items-center justify-between gap-2">
-                  <p className="font-bold text-sm">{m.title}</p>
-                  <button
-                    type="button"
-                    onClick={() => void navigator.clipboard.writeText(m.content)}
-                    className="text-xs font-semibold underline cursor-pointer"
-                  >
-                    Copy
-                  </button>
+            {savedItems.length === 0 ? (
+              <p className="text-xs text-[#4A4A45]">No marketing copy saved yet.</p>
+            ) : (
+              savedItems.map((m) => (
+                <div key={m.id} className="border-t border-[#171717]/15 pt-3 space-y-1.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <p className="font-bold text-sm">{m.title}</p>
+                    <div className="flex items-center gap-2">
+                      {session && (
+                        <select
+                          aria-label="Marketing item status"
+                          value={m.status || 'ready'}
+                          onChange={(e) =>
+                            void handleStatusChange(
+                              m.id,
+                              e.target.value as 'ready' | 'published' | 'archived',
+                            )
+                          }
+                          className="border border-[#171717] bg-white px-2 py-0.5 text-xs"
+                        >
+                          <option value="ready">Ready</option>
+                          <option value="published">Published</option>
+                          <option value="archived">Archived</option>
+                        </select>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() => void navigator.clipboard.writeText(m.content)}
+                        className="text-xs font-semibold underline cursor-pointer"
+                      >
+                        Copy
+                      </button>
+                      {session && (
+                        <button
+                          type="button"
+                          aria-label={`Delete ${m.title}`}
+                          onClick={() => void handleDelete(m.id)}
+                          className="p-1 text-[#991B1B] hover:bg-[#FEE2E2] cursor-pointer"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                  <p className="text-xs text-[#4A4A45]">
+                    {m.channel} · {m.language} · {m.tone.replace(/_/g, ' ')}
+                  </p>
+                  <p className="text-sm text-[#171717] leading-relaxed">{m.content}</p>
                 </div>
-                <p className="text-xs text-[#4A4A45]">
-                  {m.channel} · {m.language} · {m.tone.replace(/_/g, ' ')}
-                </p>
-                <p className="text-sm text-[#171717] leading-relaxed">{m.content}</p>
-              </div>
-            ))}
+              ))
+            )}
           </BrutalistPanel>
         </div>
       </div>

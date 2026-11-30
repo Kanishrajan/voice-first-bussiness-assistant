@@ -26,6 +26,8 @@ describe('Business Isolation, RBAC & Secret Boundary Tests', () => {
   it('enforces RBAC role permissions correctly', () => {
     expect(hasAllowedRole('owner', ['owner', 'manager'])).toBe(true);
     expect(hasAllowedRole('staff', ['owner', 'manager'])).toBe(false);
+    expect(hasAllowedRole('employee', ['owner', 'manager'])).toBe(false);
+    expect(hasAllowedRole('employee', ['owner', 'manager', 'employee', 'staff'])).toBe(true);
     expect(hasAllowedRole('manager', ['owner', 'manager', 'staff'])).toBe(true);
     expect(hasAllowedRole(null, ['owner'])).toBe(false);
   });
